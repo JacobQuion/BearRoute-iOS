@@ -167,7 +167,7 @@ struct LibraryService {
             return Library(
                 id: nid ?? name,
                 name: name,
-                imageURL: absoluteURL(from: imageHref),
+                imageURL: photoOverrides[name] ?? absoluteURL(from: imageHref),
                 pageURL: absoluteURL(from: href),
                 hoursToday: hours,
                 isOpen: statusText.lowercased().contains("open"),
@@ -199,6 +199,18 @@ struct LibraryService {
               match.numberOfRanges > 1 else { return nil }
         return ns.substring(with: match.range(at: 1))
     }
+
+    /// Photos used in place of the hours page's own, by branch name. Main
+    /// Stacks shows its spiral staircase.
+    private static let photoOverrides: [String: URL] = [
+        "Main (Gardner) Stacks": URL(string: "https://upload.wikimedia.org/wikipedia/commons/thumb/0/08/Gardner_%28MAIN%29_Stacks_stairs_1.JPG/960px-Gardner_%28MAIN%29_Stacks_stairs_1.JPG")!,
+    ]
+
+    /// Credit lines the override photos' licenses require, shown under the
+    /// photo on the branch's page.
+    static let photoCredits: [String: String] = [
+        "Main (Gardner) Stacks": "Photo: BrokenSphere / Wikimedia Commons, CC BY-SA 3.0",
+    ]
 
     private static func absoluteURL(from href: String?) -> URL? {
         guard let href, !href.isEmpty else { return nil }
