@@ -2,23 +2,29 @@
 //  GymView.swift
 //  Bear Route
 //
-//  RecWell publishes the RSF weight room's live occupancy through a Density
-//  SAFE display, embedded on their own page with a public share token:
+//  RecWell publishes live occupancy for the RSF weight room and the Memorial
+//  Stadium (CMS) fitness center through Density SAFE displays, both embedded
+//  on their own page with public share tokens:
 //
 //      https://recwell.berkeley.edu/facilities/recreational-sports-facility-rsf/
 //          rsf-weight-room-crowd-meter/
 //
 //  Density's SAFE display is a JavaScript app and its underlying API isn't
-//  publicly documented, so rather than guess at an endpoint we embed the exact
-//  display RecWell embeds. It always shows whatever their own page shows.
+//  publicly documented, so rather than guess at an endpoint we load the exact
+//  displays RecWell embeds. They always show whatever their own page shows.
 //
 
 import SwiftUI
 import WebKit
 
 enum RSF {
-    /// The live weight room meter, taken verbatim from RecWell's page.
+    /// The live RSF weight room meter, taken verbatim from RecWell's page.
     static let weightRoomMeter = URL(string: "https://safe.density.io/#/displays/dsp_956223069054042646?token=shr_o69HxjQ0BYrY2FPD9HxdirhJYcFDCeRolEd744Uj88e")!
+
+    /// The live Memorial Stadium fitness center meter ("CMS Fitness Capacity"),
+    /// embedded on the same RecWell page.
+    static let cmsMeter = URL(string: "https://safe.density.io/#/displays/dsp_1160333760881754703?token=shr_CPp9qbE0jN351cCEQmtDr4R90r3SIjZASSY8GU5O3gR")!
+    static let cmsHoursPage = URL(string: "https://recwell.berkeley.edu/facilities/memorial-stadium-fitness-center/stadium-fitness-center-hours/")!
 
     static let hoursPage = URL(string: "https://recwell.berkeley.edu/facilities/recreational-sports-facility-rsf/rsf-hours/")!
     static let cardioMeterPage = URL(string: "https://recwell.berkeley.edu/facilities/recreational-sports-facility-rsf/rsf-cardio-equipment-usage-meter/")!
@@ -251,19 +257,34 @@ private struct CrowdRingGauge: View {
 
 struct GymView: View {
     @State private var reloadCount = 0
-    @State private var meterState: MeterLoadState = .loading
-    @State private var occupancy: Int?
-    /// Bumped by the top bar's refresh button.
+    /// Bumped by the app's refresh control.
     @Environment(\.refreshToken) private var refreshToken
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 18) {
-                    meterCard
+                    Text("Gym")
+                        .font(.title3.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .accessibilityAddTraits(.isHeader)
+
+                    CrowdMeterCard(badge: "RSF",
+                                   title: "RSF Weight Room",
+                                   subtitle: "Recreational Sports Facility",
+                                   url: RSF.weightRoomMeter,
+                                   reloadCount: $reloadCount)
+                    CrowdMeterCard(badge: "CMS",
+                                   title: "Memorial Stadium Fitness Center",
+                                   subtitle: "California Memorial Stadium",
+                                   url: RSF.cmsMeter,
+                                   reloadCount: $reloadCount)
                     infoCard
                 }
-                .padding(16)
+                .padding(.vertical, 16)
+                .padding(.horizontal, 4)
             }
             .navigationTitle("RSF")
             .navigationBarTitleDisplayMode(.inline)
@@ -278,70 +299,6 @@ struct GymView: View {
         }
     }
 
-    // MARK: Live meter
-
-    private var meterCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Image(systemName: "dumbbell.fill")
-                    .foregroundStyle(Theme.californiaGold)
-                Text("Crowd Meter")
-                    .font(.headline)
-                    .foregroundStyle(Theme.readableBlue)
-            }
-
-            ZStack {
-                // Offscreen data source: loads Density's widget and scrapes the
-                // percentage. Kept in the hierarchy (opacity 0) so its JS runs.
-                OccupancyScraper(url: RSF.weightRoomMeter, reloadCount: reloadCount,
-                                 occupancy: $occupancy, loadState: $meterState)
-                    .frame(width: 240, height: 240)
-                    .opacity(0)
-                    .allowsHitTesting(false)
-
-                if meterState == .failed && occupancy == nil {
-                    meterUnavailable
-                } else {
-                    CrowdRing(percent: occupancy)
-                }
-            }
-            .frame(maxWidth: .infinity)
-            .frame(height: 260)
-
-            Text("Live weight room occupancy · pull down to refresh")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .center)
-        }
-        .padding(14)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 16))
-    }
-
-    /// Shown over the meter when its embedded page can't reach the network.
-    private var meterUnavailable: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "wifi.exclamationmark")
-                .font(.system(size: 34))
-                .foregroundStyle(Theme.californiaGold)
-            Text("Couldn't load the crowd meter")
-                .font(.subheadline.weight(.semibold))
-                .multilineTextAlignment(.center)
-            Text("Check your connection and try again.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-            Button("Retry") {
-                reloadCount += 1
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(Theme.control)
-        }
-        .padding()
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Theme.card)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-    }
-
     // MARK: Links
 
     private var infoCard: some View {
@@ -349,6 +306,8 @@ struct GymView: View {
             row(icon: "figure.run", title: "Cardio equipment meter", url: RSF.cardioMeterPage)
             Divider().padding(.leading, 44)
             row(icon: "clock", title: "RSF hours", url: RSF.hoursPage)
+            Divider().padding(.leading, 44)
+            row(icon: "clock", title: "Memorial Stadium (CMS) hours", url: RSF.cmsHoursPage)
             Divider().padding(.leading, 44)
             mapsRow
             Divider().padding(.leading, 44)
@@ -402,6 +361,97 @@ struct GymView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
         }
+    }
+}
+
+// MARK: - Crowd meter card
+
+/// One facility's live crowd meter: a badge and name saying which gym it is,
+/// over the animated ``CrowdRing``. Each card owns its own scraper and
+/// reading, so the RSF and CMS meters load and fail independently.
+struct CrowdMeterCard: View {
+    /// Short tag for the facility, e.g. "RSF" or "CMS".
+    let badge: String
+    let title: String
+    let subtitle: String
+    let url: URL
+    /// Shared with the screen, so pull-to-refresh reloads every meter.
+    @Binding var reloadCount: Int
+
+    @State private var meterState: MeterLoadState = .loading
+    @State private var occupancy: Int?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Text(badge)
+                    .font(.caption.weight(.heavy))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(Theme.lawrence))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(.headline)
+                        .foregroundStyle(Theme.readableBlue)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            ZStack {
+                // Offscreen data source: loads Density's widget and scrapes the
+                // percentage. Kept in the hierarchy (opacity 0) so its JS runs.
+                OccupancyScraper(url: url, reloadCount: reloadCount,
+                                 occupancy: $occupancy, loadState: $meterState)
+                    .frame(width: 240, height: 240)
+                    .opacity(0)
+                    .allowsHitTesting(false)
+
+                if meterState == .failed && occupancy == nil {
+                    meterUnavailable
+                } else {
+                    CrowdRing(percent: occupancy)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 260)
+
+            Text("Live \(badge) occupancy · pull down to refresh")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .center)
+        }
+        .padding(14)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 20))
+    }
+
+    /// Shown over the meter when its embedded page can't reach the network.
+    private var meterUnavailable: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "wifi.exclamationmark")
+                .font(.system(size: 34))
+                .foregroundStyle(Theme.californiaGold)
+            Text("Couldn't load the \(badge) crowd meter")
+                .font(.subheadline.weight(.semibold))
+                .multilineTextAlignment(.center)
+            Text("Check your connection and try again.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            Button("Retry") {
+                reloadCount += 1
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Theme.control)
+        }
+        .padding()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.card)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
     }
 }
 
