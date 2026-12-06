@@ -110,6 +110,18 @@ struct LibraryView: View {
     /// Supplied by `ContentView`, which starts loading it during the splash.
     @ObservedObject var model: LibraryViewModel
     @State private var selected: Library?
+
+    /// The favorited branches' ids, comma-separated, in the order they were
+    /// favorited. Persisted so the big cards survive relaunches.
+    @AppStorage("favoriteLibraryIDs") private var favoriteIDsRaw = ""
+
+    /// Set once Doe and Moffitt have been favorited out of the box, so
+    /// they're seeded a single time and the user's own changes stick.
+    @AppStorage("didSeedFavoriteLibraries") private var didSeedFavorites = false
+
+    /// The branches favorited out of the box, by name, since their ids only
+    /// arrive with the fetched hours.
+    private static let starterFavoriteNames = ["Doe Library", "Moffitt Library"]
     /// Bumped by the top bar's refresh button.
     @Environment(\.refreshToken) private var refreshToken
 
@@ -154,7 +166,9 @@ struct LibraryView: View {
                 // The prefetch in ContentView usually covers this; only load here
                 // if it hasn't run (and isn't already in flight).
                 if model.libraries.isEmpty && !model.isLoading { await model.load() }
+                seedFavoritesIfNeeded()
             }
+            .onChange(of: model.libraries.isEmpty) { _, _ in seedFavoritesIfNeeded() }
         }
     }
 
@@ -211,73 +225,347 @@ struct LibraryView: View {
         }
     }
 
+    // MARK: Favorites
+
+    private var favoriteIDs: [String] {
+        favoriteIDsRaw.split(separator: ",").map(String.init)
+    }
+
+    /// Favorited branches, most recently favorited last.
+    private var favoriteLibraries: [Library] {
+        favoriteIDs.compactMap { id in model.libraries.first { $0.id == id } }
+    }
+
+    private func isFavorite(_ library: Library) -> Bool {
+        favoriteIDs.contains(library.id)
+    }
+
+    private func toggleFavorite(_ library: Library) {
+        var ids = favoriteIDs
+        if let index = ids.firstIndex(of: library.id) {
+            ids.remove(at: index)
+        } else {
+            ids.append(library.id)
+        }
+        withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
+            favoriteIDsRaw = ids.joined(separator: ",")
+        }
+    }
+
+    private func seedFavoritesIfNeeded() {
+        guard !didSeedFavorites, !model.libraries.isEmpty else { return }
+        let ids = Self.starterFavoriteNames.compactMap { name in
+            model.libraries.first { $0.name == name }?.id
+        }
+        favoriteIDsRaw = ids.joined(separator: ",")
+        didSeedFavorites = true
+    }
+
+    // MARK: List
+
+    /// Laid out like the Dining tab: the day/search bar, a strip of round
+    /// branch thumbnails (tap to favorite), the favorites as big photo cards,
+    /// then every other branch as a compact row. A search swaps everything
+    /// below the bar for the matching branches.
     private var list: some View {
         List {
             Section {
                 searchDayBar
-                    .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                    .listRowInsets(EdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 8))
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
+            } header: {
+                sectionTitle("Libraries")
+            }
 
+            if isSearching {
+                Section {
+                    ForEach(model.filtered) { library in
+                        compactRowButton(for: library)
+                    }
+                } header: {
+                    sectionTitle("Results")
+                }
+            } else {
+                libraryStrip
+                favoritesSection
+                moreSection
+            }
+        }
+        .listSectionSpacing(8)
+        // A set top inset so the day/search bar sits a short, even gap below
+        // the app's header, matching the Dining tab.
+        .contentMargins(.top, 18, for: .scrollContent)
+    }
+
+    /// A bold, sentence-case header for the list's sections.
+    private func sectionTitle(_ text: String) -> some View {
+        Text(text)
+            .font(.title3.weight(.bold))
+            // An explicit label color: List headers otherwise dim to gray.
+            .foregroundStyle(Color(uiColor: .label))
+            .textCase(nil)
+    }
+
+    // MARK: Library strip
+
+    /// Every branch as a round thumbnail in a horizontal row, the marquee
+    /// ones first. Tapping one favorites it; long-press offers its details.
+    private var libraryStrip: some View {
+        Section {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 14) {
+                    ForEach(model.filtered) { library in
+                        libraryBubble(library)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+            }
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+        } header: {
+            HStack {
+                Spacer()
+                Text("Tap to favorite")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .textCase(nil)
+            }
+        }
+    }
+
+    private func libraryBubble(_ library: Library) -> some View {
+        let favorite = isFavorite(library)
+        return Button {
+            toggleFavorite(library)
+        } label: {
+            VStack(spacing: 6) {
+                LibraryImage(url: library.imageURL, height: 64, width: 64, cornerRadius: 32)
+                    .padding(3)
+                    .overlay(
+                        Circle().stroke(favorite ? Theme.lawrence : Color.primary.opacity(0.12),
+                                        lineWidth: favorite ? 3 : 1.5)
+                    )
+                    // A heart once favorited, a plus while it can be added.
+                    .overlay(alignment: .bottomTrailing) {
+                        Image(systemName: favorite ? "heart.fill" : "plus")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.white)
+                            .contentTransition(.symbolEffect(.replace))
+                            .frame(width: 22, height: 22)
+                            .background(Circle().fill(favorite ? Color.pink : Theme.foundersRock))
+                            .overlay(Circle().stroke(Color(.systemGroupedBackground), lineWidth: 2.5))
+                    }
+                    // An open/closed dot, like the Dining strip's live badge.
+                    .overlay(alignment: .topTrailing) {
+                        Circle()
+                            .fill(library.isOpen ? Color.green : Color.gray)
+                            .frame(width: 12, height: 12)
+                            .overlay(Circle().stroke(Color(.systemGroupedBackground), lineWidth: 2.5))
+                            .padding(4)
+                    }
+                Text(shortName(for: library))
+                    .font(.caption2.weight(favorite ? .semibold : .medium))
+                    .foregroundStyle(favorite ? .primary : .secondary)
+                    .lineLimit(1)
+                    .frame(width: 74)
+            }
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button("View Details", systemImage: "info.circle") { selected = library }
+            Button(favorite ? "Remove from Favorites" : "Add to Favorites",
+                   systemImage: favorite ? "heart.slash" : "heart") {
+                toggleFavorite(library)
+            }
+        }
+        .accessibilityLabel("\(library.displayName), \(library.statusText)")
+        .accessibilityValue(favorite ? "Favorite" : "")
+        .accessibilityHint(favorite ? "Removes it from favorites" : "Adds it to favorites")
+    }
+
+    /// A name short enough to sit under a thumbnail: "Doe Library" → "Doe",
+    /// "Grimes (Engineering & …)" → "Grimes", and Main (Gardner) Stacks →
+    /// "Stacks", as students call it.
+    private func shortName(for library: Library) -> String {
+        if library.name == "Main (Gardner) Stacks" { return "Stacks" }
+        var name = library.displayName
+        if let paren = name.firstIndex(of: "(") {
+            name = String(name[..<paren])
+        }
+        name = name.replacingOccurrences(of: " Library", with: "")
+        return name.trimmingCharacters(in: .whitespaces)
+    }
+
+    // MARK: Favorites
+
+    private var favoritesSection: some View {
+        Section {
+            if favoriteLibraries.isEmpty {
+                favoritesHint
+                    .listRowInsets(EdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 4))
+                    .listRowBackground(Color.clear)
+            } else {
+                ForEach(favoriteLibraries) { library in
+                    favoriteCard(for: library)
+                        .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                }
+            }
+        } header: {
+            sectionTitle("Favorites")
+        }
+    }
+
+    /// Shown in place of the big cards until something's favorited.
+    private var favoritesHint: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "heart.circle.fill")
+                .font(.system(size: 40))
+                .foregroundStyle(.pink)
+            Text("No favorites yet")
+                .font(.headline)
+            Text("Tap a library above to pin it here.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 24)
+        .background(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(Color.secondary.opacity(0.4),
+                              style: StrokeStyle(lineWidth: 1.5, dash: [6]))
+        )
+    }
+
+    /// A favorite branch as a big photo card: an un-favorite heart and its
+    /// open/closed status over the photo, the name and hours beneath. Tapping
+    /// it opens the branch's details. (A tap gesture rather than a Button, so
+    /// the heart can be its own button inside the card.)
+    private func favoriteCard(for library: Library) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            LibraryImage(url: library.imageURL, height: 200, cornerRadius: 22)
+                .overlay(alignment: .topTrailing) {
+                    Button {
+                        toggleFavorite(library)
+                    } label: {
+                        Image(systemName: "heart.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.pink)
+                            .frame(width: 36, height: 36)
+                            .background(.ultraThinMaterial, in: Circle())
+                    }
+                    .buttonStyle(.borderless)
+                    .padding(12)
+                    .accessibilityLabel("Remove \(library.displayName) from favorites")
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(library.isOpen ? Color.green : Color.gray)
+                            .frame(width: 8, height: 8)
+                        Text(library.statusText)
+                    }
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Capsule().fill(.black.opacity(0.6)))
+                    .padding(12)
+                }
+
+            HStack(spacing: 12) {
+                LibraryImage(url: library.imageURL, height: 44, width: 44, cornerRadius: 22)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(library.displayName)
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                    Text(hoursLine(for: library))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 4)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { selected = library }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { selected = library }
+    }
+
+    /// The selected day's hours, or a gentle note when none are posted.
+    private func hoursLine(for library: Library) -> String {
+        library.hoursToday.isEmpty ? "No hours posted" : library.hoursToday
+    }
+
+    // MARK: More libraries
+
+    /// Every branch that isn't favorited, as compact rows, with the
+    /// all / open-now filter in the section header.
+    private var moreSection: some View {
+        Section {
+            ForEach(model.filtered.filter { !isFavorite($0) }) { library in
+                compactRowButton(for: library)
+            }
+        } header: {
+            VStack(alignment: .leading, spacing: 10) {
+                sectionTitle(favoriteLibraries.isEmpty ? "All Libraries" : "More Libraries")
                 Picker("Show", selection: $model.openNowOnly) {
                     Text("All (\(model.libraries.count))").tag(false)
                     Text("\(model.isViewingToday ? "Open now" : "Open") (\(model.openCount))").tag(true)
                 }
                 .pickerStyle(.segmented)
-                .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 2, trailing: 16))
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
+                .textCase(nil)
             }
-
-            Section {
-                ForEach(model.filtered) { library in
-                    Button {
-                        selected = library
-                    } label: {
-                        row(for: library)
-                    }
-                    .buttonStyle(.plain)
-                    .listRowInsets(CardList.rowInsets)
-                }
-            } footer: {
-                if let updated = model.updatedText {
-                    Text(updated)
-                }
+            .padding(.bottom, 4)
+        } footer: {
+            if let updated = model.updatedText {
+                Text(updated)
             }
         }
-        // Tighten the gap between the filter section and the first library card.
-        .listSectionSpacing(8)
-        // A set top inset so the day/search bar sits a short, even gap below
-        // the app's blue top bar, matching the Dining tab.
-        .contentMargins(.top, 18, for: .scrollContent)
     }
 
-    private func row(for library: Library) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            LibraryImage(url: library.imageURL, height: 130)
-
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 3) {
+    private func compactRowButton(for library: Library) -> some View {
+        Button {
+            selected = library
+        } label: {
+            HStack(spacing: 12) {
+                LibraryImage(url: library.imageURL, height: 52, width: 52, cornerRadius: 12)
+                VStack(alignment: .leading, spacing: 2) {
                     Text(library.displayName)
-                        .font(.subheadline.weight(.medium))
+                        .font(.headline)
                         .foregroundStyle(.primary)
-
+                        .lineLimit(2)
                     HStack(spacing: 5) {
                         Text(library.statusText)
                             .foregroundStyle(library.isOpen ? Color.green : Color.secondary)
-                        if !library.hoursToday.isEmpty {
+                        if !library.hoursToday.isEmpty,
+                           !library.hoursToday.lowercased().hasPrefix(library.statusText.lowercased()) {
                             Text("· \(library.hoursToday)")
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    .font(.caption)
+                    .font(.subheadline)
+                    .lineLimit(1)
                 }
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right")
-                    .font(.caption)
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
             }
+            .padding(.vertical, 2)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
     }
 
     private func errorState(_ message: String) -> some View {
@@ -432,26 +720,30 @@ struct CachedImage<Placeholder: View>: View {
 
 /// A branch photo cropped to a uniform size, so every row and header lines up
 /// regardless of the source image's dimensions. Shows a themed placeholder
-/// while loading or if the image is missing.
+/// while loading or if the image is missing. Fills the available width
+/// unless a fixed `width` is given; a corner radius of half the size makes
+/// the circular thumbnails in the library strip.
 struct LibraryImage: View {
     let url: URL?
     let height: CGFloat
+    var width: CGFloat? = nil
+    var cornerRadius: CGFloat = 12
 
     var body: some View {
         Rectangle()
             .fill(Theme.card)
-            .frame(height: height)
+            .frame(width: width, height: height)
             .overlay {
                 CachedImage(url: url) {
                     Image(systemName: "books.vertical.fill")
-                        .font(.system(size: 30))
+                        .font(.system(size: min(30, height * 0.4)))
                         .foregroundStyle(Theme.californiaGold.opacity(0.6))
                 }
             }
-            .frame(maxWidth: .infinity)
-            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .frame(maxWidth: width ?? .infinity)
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 12)
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .stroke(Color.white.opacity(0.10), lineWidth: 1.5)
             )
     }
@@ -468,6 +760,12 @@ struct LibraryDetailView: View {
                 LibraryImage(url: library.imageURL, height: 180)
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
+            } footer: {
+                if let credit = LibraryService.photoCredits[library.name] {
+                    Text(credit)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
             }
 
             Section {
@@ -485,7 +783,7 @@ struct LibraryDetailView: View {
                 }
             } header: {
                 Text("Today")
-                    .foregroundStyle(Theme.heading)
+                    .foregroundStyle(Theme.readableBlue)
                     .textCase(nil)
             }
 
@@ -496,7 +794,7 @@ struct LibraryDetailView: View {
                         .textSelection(.enabled)
                 } header: {
                     Text("Address")
-                        .foregroundStyle(Theme.heading)
+                        .foregroundStyle(Theme.readableBlue)
                         .textCase(nil)
                 }
             }
