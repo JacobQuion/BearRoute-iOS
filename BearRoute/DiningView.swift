@@ -9,6 +9,14 @@ import Combine
 @MainActor
 final class DiningViewModel: ObservableObject {
     @Published private(set) var locations: [DiningLocation] = []
+
+    /// Menus standing in for halls that posted nothing on the selected day,
+    /// keyed by hall id: the next day the hall serves, or its typical menu.
+    @Published private(set) var fallbackMenus: [String: FallbackMenu] = [:]
+
+    /// True while stand-in menus are still being looked up after the main
+    /// load, so the tab bar's status line keeps showing activity.
+    @Published private(set) var isLoadingFallbacks = false
     @Published private(set) var diagnostics = DiningDiagnostics()
     @Published var isLoading = false
     @Published var errorMessage: String?
@@ -110,11 +118,23 @@ final class DiningViewModel: ObservableObject {
         return hiddenKeywords.contains { lowered.contains($0) }
     }
 
-    /// Items to show when browsing a hall's menu: the period's dishes with
-    /// staple sides hidden to cut clutter and the active diet/allergen filters
-    /// applied.
-    func displayItems(in period: MenuPeriod) -> [MenuItem] {
-        period.items.filter { !Self.isHidden($0.name) && passesFilters($0) }
+    /// Items to show when browsing a hall's menu: the period's dishes with the
+    /// active diet/allergen filters applied. At the dining commons, staple
+    /// sides are also hidden to cut clutter; campus restaurants keep every
+    /// item, since their menus are short and everything on them is a real
+    /// order.
+    func displayItems(in period: MenuPeriod, at hall: DiningHall) -> [MenuItem] {
+        period.items.filter {
+            (!hall.isResidential || !Self.isHidden($0.name)) && passesFilters($0)
+        }
+    }
+
+    /// The staples trimmed from a meal at the dining commons (still honoring
+    /// the diet/allergen filters), offered in a collapsible list at the
+    /// bottom of each meal. Campus restaurants hide nothing.
+    func hiddenItems(in period: MenuPeriod, at hall: DiningHall) -> [MenuItem] {
+        guard hall.isResidential else { return [] }
+        return period.items.filter { Self.isHidden($0.name) && passesFilters($0) }
     }
 
     /// Every dish across every hall whose name matches `query`, grouped by hall
@@ -126,10 +146,10 @@ final class DiningViewModel: ObservableObject {
 
         var sections: [(DiningHall, [DishHit])] = []
         for hall in DiningHall.all {
-            guard let location = location(for: hall) else { continue }
+            guard let location = postedLocation(for: hall) else { continue }
             var hits: [DishHit] = []
             for period in location.labeledPeriods {
-                for item in displayItems(in: period.period) where item.name.lowercased().contains(q) {
+                for item in displayItems(in: period.period, at: hall) where item.name.lowercased().contains(q) {
                     hits.append(DishHit(item: item, hall: hall, meal: period.label))
                 }
             }
@@ -169,7 +189,7 @@ final class DiningViewModel: ObservableObject {
     /// when they're served — breakfast first, then lunch, then dinner.
     /// Duplicates of the same dish within a meal are collapsed.
     func notableDishes(at hall: DiningHall) -> [DishHit] {
-        guard let location = location(for: hall) else { return [] }
+        guard let location = postedLocation(for: hall) else { return [] }
         var hits: [DishHit] = []
         var seen = Set<String>()
         for period in location.labeledPeriods {
@@ -186,8 +206,20 @@ final class DiningViewModel: ObservableObject {
 
     // MARK: Lookups
 
-    func location(for hall: DiningHall) -> DiningLocation? {
+    /// The hall's menu for the selected day as Cal Dining posted it.
+    func postedLocation(for hall: DiningHall) -> DiningLocation? {
         locations.first { hall.matches($0.name) }
+    }
+
+    /// The menu to show for a hall: what it posted for the selected day, or
+    /// else its stand-in from `fallbackMenus`.
+    func location(for hall: DiningHall) -> DiningLocation? {
+        postedLocation(for: hall) ?? fallbackMenus[hall.id]?.location
+    }
+
+    /// The stand-in menu a hall is showing, if it posted nothing that day.
+    func fallback(for hall: DiningHall) -> FallbackMenu? {
+        postedLocation(for: hall) == nil ? fallbackMenus[hall.id] : nil
     }
 
     var menuForSelection: DiningLocation? { location(for: selectedHall) }
@@ -202,13 +234,6 @@ final class DiningViewModel: ObservableObject {
     var hallsWithMenus: [DiningHall] {
         DiningHall.all.filter { hall in locations.contains { hall.matches($0.name) } }
     }
-
-    /// The residential dining commons, shown as their own cards.
-    var diningCommons: [DiningHall] { DiningHall.all.filter(\.isResidential) }
-
-    /// Everything else — the retail cafés and markets — grouped under a single
-    /// "Campus Eateries" entry.
-    var campusEateries: [DiningHall] { DiningHall.all.filter { !$0.isResidential } }
 
     // MARK: Dates
 
@@ -290,6 +315,7 @@ final class DiningViewModel: ObservableObject {
     func load() async {
         isLoading = true
         errorMessage = nil
+        fallbackMenus = [:]
         do {
             let result = try await DiningService.fetchMenus(for: selectedDate)
             locations = result.locations
@@ -299,6 +325,59 @@ final class DiningViewModel: ObservableObject {
             errorMessage = error.localizedDescription
         }
         isLoading = false
+        await loadFallbacks()
+    }
+
+    /// Finds stand-in menus for open halls that posted nothing on the
+    /// selected day: a fixed typical menu where one exists, otherwise the
+    /// menu from the next day the hall is serving, looking up to six days
+    /// ahead. Halls on a regular day off (the campus restaurants on
+    /// weekends) are left closed rather than shown another day's menu. Runs
+    /// after the main load so the screen isn't held up waiting on it.
+    private func loadFallbacks() async {
+        let day = selectedDate
+        var found: [String: FallbackMenu] = [:]
+        var missing = DiningHall.all.filter {
+            postedLocation(for: $0) == nil && !$0.isClosed(on: day)
+        }
+        isLoadingFallbacks = true
+        defer { isLoadingFallbacks = false }
+
+        for hall in missing {
+            if let typical = hall.typicalMenu {
+                found[hall.id] = FallbackMenu(location: typical, date: nil)
+            }
+        }
+        missing.removeAll { $0.typicalMenu != nil }
+
+        for offset in 1...6 where !missing.isEmpty {
+            guard let date = Calendar.current.date(byAdding: .day, value: offset, to: day),
+                  let result = try? await DiningService.fetchMenus(for: date) else { break }
+            for hall in missing {
+                if let location = result.locations.first(where: { hall.matches($0.name) }) {
+                    found[hall.id] = FallbackMenu(location: location, date: date)
+                }
+            }
+            missing.removeAll { found[$0.id] != nil }
+        }
+
+        // Drop the results if the user picked another day in the meantime.
+        guard selectedDate == day else { return }
+        fallbackMenus = found
+    }
+}
+
+/// A menu shown for a hall that posted nothing on the selected day.
+struct FallbackMenu {
+    let location: DiningLocation
+    /// The day this menu is from, or nil for a fixed typical menu.
+    let date: Date?
+
+    /// A short description for subtitles and notices, e.g. "Mon, Dec 7's
+    /// menu" or "Typical menu".
+    var label: String {
+        guard let date else { return "Typical menu" }
+        return "\(DiningViewModel.label(for: date))'s menu"
     }
 }
 
@@ -319,13 +398,57 @@ struct DiningView: View {
     /// Bumped by the top bar's refresh button.
     @Environment(\.refreshToken) private var refreshToken
     @State private var showingMenu = false
-    @State private var showingEateries = false
     @State private var searchText = ""
+
+    /// The favorited halls' ids, comma-separated, in the order they were
+    /// favorited. Persisted so the big cards survive relaunches.
+    @AppStorage("favoriteHallIDs") private var favoriteIDsRaw = ""
+
+    /// Set once the starting favorites have been applied, so they're seeded
+    /// a single time (even over a value saved by an earlier build) and the
+    /// user's own changes stick after that.
+    @AppStorage("didSeedFavoriteHallsV2") private var didSeedFavorites = false
+
+    /// The halls favorited out of the box: Café 3, then Foothill.
+    private static let starterFavorites = "cafe3,foothill"
 
     @Environment(\.scenePhase) private var scenePhase
 
     private var isSearching: Bool {
         !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    // MARK: Favorites
+
+    private var favoriteIDs: [String] {
+        favoriteIDsRaw.split(separator: ",").map(String.init)
+    }
+
+    /// Favorited halls, in the strip's order: the dining commons (Café 3,
+    /// Crossroads, Clark Kerr, Foothill), then the campus restaurants.
+    private var favoriteHalls: [DiningHall] {
+        DiningHall.all.filter { favoriteIDs.contains($0.id) }
+    }
+
+    private func isFavorite(_ hall: DiningHall) -> Bool {
+        favoriteIDs.contains(hall.id)
+    }
+
+    private func toggleFavorite(_ hall: DiningHall) {
+        var ids = favoriteIDs
+        if let index = ids.firstIndex(of: hall.id) {
+            ids.remove(at: index)
+        } else {
+            ids.append(hall.id)
+        }
+        withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
+            favoriteIDsRaw = ids.joined(separator: ",")
+        }
+    }
+
+    private func openMenu(for hall: DiningHall) {
+        model.selectedHall = hall
+        showingMenu = true
     }
 
     var body: some View {
@@ -358,9 +481,6 @@ struct DiningView: View {
             .navigationDestination(isPresented: $showingMenu) {
                 MenuResultView(model: model)
             }
-            .navigationDestination(isPresented: $showingEateries) {
-                CampusEateriesView(model: model, showMenu: $showingMenu)
-            }
             .refreshable { await model.load() }
             .onChange(of: model.selectedDate) { _, _ in
                 Task { await model.load() }
@@ -369,6 +489,10 @@ struct DiningView: View {
                 Task { await model.load() }
             }
             .task {
+                if !didSeedFavorites {
+                    favoriteIDsRaw = Self.starterFavorites
+                    didSeedFavorites = true
+                }
                 if model.locations.isEmpty { await model.load() }
             }
             .task { await model.watchForRollover() }
@@ -431,77 +555,275 @@ struct DiningView: View {
                 .padding(.vertical, 9)
                 .background(Capsule().fill(Color.primary.opacity(0.08)))
             }
-            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+            .listRowInsets(EdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 8))
             .listRowBackground(Color.clear)
+        } header: {
+            sectionTitle("Dining Halls")
         }
     }
 
     // MARK: Hall browser
 
-    /// Every hall card — the dining commons, then the campus-eateries entry —
-    /// in a single section, so they stack flush against one another as one
-    /// connected list instead of separate floating cards.
+    /// A strip of every hall as a circle (tap to favorite), the favorites as
+    /// big photo cards, then everything else as compact rows.
+    @ViewBuilder
     private var hallBrowser: some View {
-        Section {
-            ForEach(model.diningCommons) { hall in
-                Button {
-                    model.selectedHall = hall
-                    showingMenu = true
-                } label: {
-                    hallCard(for: hall)
-                }
-                .buttonStyle(.plain)
-                .listRowInsets(CardList.rowInsets)
-            }
+        hallStrip
+        favoritesSection
+        moreSection
+    }
 
-            Button {
-                showingEateries = true
-            } label: {
-                eateriesCard
+    /// A bold, sentence-case header for the browser's sections.
+    private func sectionTitle(_ text: String) -> some View {
+        Text(text)
+            .font(.title3.weight(.bold))
+            // An explicit label color: List headers otherwise dim to gray.
+            .foregroundStyle(Color(uiColor: .label))
+            .textCase(nil)
+    }
+
+    // MARK: Hall strip
+
+    /// Every hall as a round thumbnail in a row — the four dining commons,
+    /// then the campus restaurants. Tapping one favorites it (or un-favorites
+    /// it); long-press offers its menu.
+    private var hallStrip: some View {
+        Section {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 14) {
+                    ForEach(DiningHall.all) { hall in
+                        hallBubble(hall)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
             }
-            .buttonStyle(.plain)
-            .listRowInsets(CardList.rowInsets)
-        } footer: {
-            HStack(spacing: 4) {
-                Image(systemName: "exclamationmark.triangle")
-                Text("Cal Dining: \"menus are subject to change.\"")
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+        } header: {
+            HStack {
+                Spacer()
+                Text("Tap to favorite")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .textCase(nil)
             }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, alignment: .center)
         }
     }
 
-    // MARK: Campus eateries card
+    private func hallBubble(_ hall: DiningHall) -> some View {
+        let favorite = isFavorite(hall)
+        return Button {
+            toggleFavorite(hall)
+        } label: {
+            VStack(spacing: 6) {
+                DiningImage(url: hall.imageURL, assetName: hall.assetName,
+                            height: 64, width: 64, cornerRadius: 32)
+                    .padding(3)
+                    .overlay(
+                        Circle().stroke(favorite ? Theme.lawrence : Color.primary.opacity(0.12),
+                                        lineWidth: favorite ? 3 : 1.5)
+                    )
+                    // A corner badge, like an unread dot: a heart once
+                    // favorited, a plus while it can still be added.
+                    .overlay(alignment: .bottomTrailing) {
+                        Image(systemName: favorite ? "heart.fill" : "plus")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.white)
+                            .contentTransition(.symbolEffect(.replace))
+                            .frame(width: 22, height: 22)
+                            .background(Circle().fill(favorite ? Color.pink : Theme.foundersRock))
+                            .overlay(Circle().stroke(Color(.systemGroupedBackground), lineWidth: 2.5))
+                    }
+                Text(shortName(for: hall))
+                    .font(.caption2.weight(favorite ? .semibold : .medium))
+                    .foregroundStyle(favorite ? .primary : .secondary)
+                    .lineLimit(1)
+                    .frame(width: 74)
+            }
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button("View Menu", systemImage: "menucard") { openMenu(for: hall) }
+            Button(favorite ? "Remove from Favorites" : "Add to Favorites",
+                   systemImage: favorite ? "heart.slash" : "heart") {
+                toggleFavorite(hall)
+            }
+        }
+        .accessibilityLabel(hall.name)
+        .accessibilityValue(favorite ? "Favorite" : "")
+        .accessibilityHint(favorite ? "Removes it from favorites" : "Adds it to favorites")
+    }
 
-    /// A single entry standing in for every retail café and market, tapped to
-    /// open the full list.
-    private var eateriesCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            DiningImage(url: nil, assetName: "CampusEateriesBanner", height: 130)
+    /// A name short enough to sit under a thumbnail.
+    private func shortName(for hall: DiningHall) -> String {
+        switch hall.id {
+        case "clarkkerr": "Clark Kerr"
+        case "goldenbear": "Golden Bear"
+        case "studentunion": "Student Union"
+        case "qualcomm": "Qualcomm"
+        case "fsm": "FSM Café"
+        case "ihouse": "I-House"
+        default: hall.name
+        }
+    }
 
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Campus Restaurants")
-                        .font(.subheadline.weight(.medium))
+    // MARK: Favorites
+
+    @ViewBuilder
+    private var favoritesSection: some View {
+        Section {
+            if favoriteHalls.isEmpty {
+                favoritesHint
+                    .listRowInsets(EdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 4))
+                    .listRowBackground(Color.clear)
+            } else {
+                ForEach(favoriteHalls) { hall in
+                    favoriteCard(for: hall)
+                        .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                }
+            }
+        } header: {
+            sectionTitle("Favorites")
+        }
+    }
+
+    /// Shown in place of the big cards until something's favorited.
+    private var favoritesHint: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "heart.circle.fill")
+                .font(.system(size: 40))
+                .foregroundStyle(.pink)
+            Text("No favorites yet")
+                .font(.headline)
+            Text("Tap a dining hall above to pin it here.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 24)
+        .background(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(Color.secondary.opacity(0.4),
+                              style: StrokeStyle(lineWidth: 1.5, dash: [6]))
+        )
+    }
+
+    /// A favorite hall as a big photo card: an un-favorite heart over the
+    /// photo, standout dishes in the corner, and
+    /// the hall's name and meals beneath. Tapping it opens the hall's menu.
+    /// (A tap gesture rather than a Button, so the heart can be its own
+    /// button inside the card.)
+    private func favoriteCard(for hall: DiningHall) -> some View {
+        let standouts = model.notableDishes(at: hall).count
+
+        return VStack(alignment: .leading, spacing: 12) {
+            DiningImage(url: hall.imageURL, assetName: hall.assetName,
+                        height: 200, cornerRadius: 22)
+                .overlay(alignment: .topTrailing) {
+                    Button {
+                        toggleFavorite(hall)
+                    } label: {
+                        Image(systemName: "heart.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.pink)
+                            .frame(width: 36, height: 36)
+                            .background(.ultraThinMaterial, in: Circle())
+                    }
+                    .buttonStyle(.borderless)
+                    .padding(12)
+                    .accessibilityLabel("Remove \(hall.name) from favorites")
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if standouts > 0 {
+                        photoPill(icon: "star.fill",
+                                  text: "\(standouts) Notable",
+                                  fill: .black.opacity(0.6))
+                            .foregroundStyle(Theme.notableGold)
+                            .padding(12)
+                    }
+                }
+
+            HStack(spacing: 12) {
+                DiningImage(url: hall.imageURL, assetName: hall.assetName,
+                            height: 44, width: 44, cornerRadius: 22)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(hall.name)
+                        .font(.headline)
                         .foregroundStyle(.primary)
-                    Text(eateriesSubtitle)
-                        .font(.caption)
+                    Text(subtitle(for: hall))
+                        .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right")
-                    .font(.caption)
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
             }
+            .padding(.horizontal, 4)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { openMenu(for: hall) }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { openMenu(for: hall) }
+    }
+
+    /// A small rounded label laid over a card's photo.
+    private func photoPill(icon: String, text: String, fill: Color) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon)
+            Text(text)
+        }
+        .font(.caption.weight(.bold))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Capsule().fill(fill))
+    }
+
+    // MARK: Campus restaurants
+
+    /// Every campus restaurant and café as a compact row, so each menu is one
+    /// tap away. Uses the same type as the favorite cards' captions.
+    private var moreSection: some View {
+        Section {
+            ForEach(DiningHall.all.filter { !$0.isResidential }) { hall in
+                Button {
+                    openMenu(for: hall)
+                } label: {
+                    compactRow(for: hall)
+                }
+                .buttonStyle(.plain)
+            }
+        } header: {
+            sectionTitle("Campus Restaurants")
         }
     }
 
-    /// A short teaser of the eateries, e.g. "Golden Bear Café, Brown's & 5 more".
-    private var eateriesSubtitle: String {
-        let names = model.campusEateries.map(\.name)
-        guard names.count > 2 else { return names.joined(separator: ", ") }
-        return "\(names[0]), \(names[1]) & \(names.count - 2) more"
+    private func compactRow(for hall: DiningHall) -> some View {
+        HStack(spacing: 12) {
+            DiningImage(url: hall.imageURL, assetName: hall.assetName,
+                        height: 52, width: 52, cornerRadius: 12)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(hall.name)
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                Text(subtitle(for: hall))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 2)
+        .contentShape(Rectangle())
     }
 
     // MARK: Cross-hall search
@@ -555,90 +877,18 @@ struct DiningView: View {
         .contentShape(Rectangle())
     }
 
-    // MARK: Hall card
-
-    private func hallCard(for hall: DiningHall) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            DiningImage(url: hall.imageURL, assetName: hall.assetName, height: 130)
-
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(hall.name)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.primary)
-                    Text(subtitle(for: hall))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        }
-    }
-
     /// What to show under the hall name: the meals it's serving today, or a
     /// gentle note when nothing's posted.
     private func subtitle(for hall: DiningHall) -> String {
         if model.isLoading && model.locations.isEmpty { return "Loading menu…" }
-        if let summary = model.location(for: hall)?.mealSummary, !summary.isEmpty {
-            return summary
+        if hall.isClosed(on: model.selectedDate), model.postedLocation(for: hall) == nil {
+            return hall.closedLabel
         }
-        return "No menu posted"
-    }
-}
-
-// MARK: - Campus eateries
-
-/// The full list of retail cafés and markets, reached from the single
-/// "Campus Eateries" card on the Dining screen. Tapping one opens its menu.
-struct CampusEateriesView: View {
-    @ObservedObject var model: DiningViewModel
-    @Binding var showMenu: Bool
-
-    var body: some View {
-        List {
-            Section {
-                ForEach(model.campusEateries) { hall in
-                    Button {
-                        model.selectedHall = hall
-                        showMenu = true
-                    } label: {
-                        card(for: hall)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
+        if let fallback = model.fallback(for: hall) {
+            return fallback.date == nil
+                ? "Typical menu"
+                : "Closed \(model.dateLabel.lowercased()) · \(fallback.label)"
         }
-        .navigationTitle("Campus Restaurants")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private func card(for hall: DiningHall) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            DiningImage(url: hall.imageURL, assetName: hall.assetName, height: 130)
-
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(hall.name)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.primary)
-                    Text(subtitle(for: hall))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .padding(.vertical, 4)
-    }
-
-    private func subtitle(for hall: DiningHall) -> String {
-        if model.isLoading && model.locations.isEmpty { return "Loading menu…" }
         if let summary = model.location(for: hall)?.mealSummary, !summary.isEmpty {
             return summary
         }
@@ -649,15 +899,19 @@ struct CampusEateriesView: View {
 // MARK: - Image
 
 /// A hall photo cropped to a uniform size, mirroring the Library tab's cards.
+/// Fills the available width unless a fixed `width` is given; a corner radius
+/// of half the size makes the circular thumbnails in the hall strip.
 struct DiningImage: View {
     let url: URL?
     var assetName: String? = nil
     let height: CGFloat
+    var width: CGFloat? = nil
+    var cornerRadius: CGFloat = 12
 
     var body: some View {
         Rectangle()
             .fill(Theme.card)
-            .frame(height: height)
+            .frame(width: width, height: height)
             .overlay {
                 if let assetName {
                     Image(assetName)
@@ -680,10 +934,10 @@ struct DiningImage: View {
                     }
                 }
             }
-            .frame(maxWidth: .infinity)
-            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .frame(maxWidth: width ?? .infinity)
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 12)
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .stroke(Color.white.opacity(0.10), lineWidth: 1.5)
             )
     }
@@ -698,16 +952,20 @@ struct MenuResultView: View {
     /// collapsed; tapping a meal header toggles its id in here.
     @State private var expandedMeals: Set<UUID> = []
 
+    /// Meals whose trimmed staples are showing. Collapsed by default.
+    @State private var shownStaples: Set<UUID> = []
+
     private var periods: [DiningLocation.LabeledPeriod] { model.labeledPeriods }
 
-    /// The meals that actually have something to show once staples are hidden
-    /// and diet filters applied, each paired with its visible items. Filtering
-    /// here — rather than inside the `ForEach` — keeps SwiftUI from leaving a
-    /// blank ghost section behind when a meal's items are all filtered out.
-    private var visiblePeriods: [(entry: DiningLocation.LabeledPeriod, items: [MenuItem])] {
+    /// The meals that actually have something to show once diet filters are
+    /// applied, each paired with its visible items and its trimmed staples.
+    /// Filtering here — rather than inside the `ForEach` — keeps SwiftUI from
+    /// leaving a blank ghost section behind when a meal is all filtered out.
+    private var visiblePeriods: [(entry: DiningLocation.LabeledPeriod, items: [MenuItem], hidden: [MenuItem])] {
         periods.compactMap { entry in
-            let items = model.displayItems(in: entry.period)
-            return items.isEmpty ? nil : (entry, items)
+            let items = model.displayItems(in: entry.period, at: model.selectedHall)
+            let hidden = model.hiddenItems(in: entry.period, at: model.selectedHall)
+            return items.isEmpty && hidden.isEmpty ? nil : (entry, items, hidden)
         }
     }
 
@@ -717,7 +975,7 @@ struct MenuResultView: View {
     /// and leaves phantom blank rows where hidden items used to be.
     private var menuSignature: String {
         let shape = visiblePeriods
-            .map { "\($0.entry.id):\($0.items.count)" }
+            .map { "\($0.entry.id):\($0.items.count)+\($0.hidden.count)" }
             .joined(separator: ",")
         let filters = model.activeDiets.map(\.rawValue).sorted().joined(separator: "+")
             + "/" + model.avoidAllergens.map(\.rawValue).sorted().joined(separator: "+")
@@ -780,15 +1038,22 @@ struct MenuResultView: View {
                 RolloverNotice()
             }
 
+            if let fallback = model.fallback(for: model.selectedHall) {
+                FallbackMenuNotice(fallback: fallback, dayLabel: model.dateLabel)
+            }
+
             Section {
                 filterBar
                     .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 2, trailing: 12))
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
-                TruncationNoticeRow()
-                    .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 6, trailing: 12))
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
+                // Only the dining commons have staples hidden.
+                if model.selectedHall.isResidential {
+                    TruncationNoticeRow()
+                        .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 6, trailing: 12))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                }
             } header: {
                 HStack(spacing: 6) {
                     Image(systemName: "line.3.horizontal.decrease")
@@ -801,7 +1066,7 @@ struct MenuResultView: View {
 
             notableSection
 
-            ForEach(visiblePeriods, id: \.entry.id) { entry, items in
+            ForEach(visiblePeriods, id: \.entry.id) { entry, items, hidden in
                 let isExpanded = expandedMeals.contains(entry.id)
                 Section {
                     if isExpanded {
@@ -812,6 +1077,9 @@ struct MenuResultView: View {
                             ForEach(station.items) { item in
                                 MenuItemRow(item: item)
                             }
+                        }
+                        if !hidden.isEmpty {
+                            staplesRows(hidden, mealID: entry.id)
                         }
                     }
                 } header: {
@@ -846,6 +1114,68 @@ struct MenuResultView: View {
             }
         }
         .id(menuSignature)
+    }
+
+    // MARK: Hidden staples
+
+    /// The meal's trimmed staples behind a drop-down: a toggle row saying
+    /// how many are tucked away and why, the staples themselves when open,
+    /// and a collapse row at the end so a long list folds back up easily.
+    @ViewBuilder
+    private func staplesRows(_ staples: [MenuItem], mealID: UUID) -> some View {
+        let isShown = shownStaples.contains(mealID)
+        Button {
+            toggleStaples(mealID)
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "tray.full")
+                    .foregroundStyle(Theme.californiaGold)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Hidden staples (\(staples.count))")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Text("Sides like yogurt, salads, and rice, trimmed for convenience")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.down")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .rotationEffect(.degrees(isShown ? 180 : 0))
+            }
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint(isShown ? "Hides them" : "Shows them")
+
+        if isShown {
+            ForEach(staples) { item in
+                MenuItemRow(item: item)
+                    .opacity(0.85)
+            }
+            Button {
+                toggleStaples(mealID)
+            } label: {
+                Label("Collapse staples", systemImage: "chevron.up")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Theme.readableBlue)
+                    .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func toggleStaples(_ mealID: UUID) {
+        withAnimation(.easeInOut(duration: 0.22)) {
+            if shownStaples.contains(mealID) {
+                shownStaples.remove(mealID)
+            } else {
+                shownStaples.insert(mealID)
+            }
+        }
     }
 
     // MARK: Notable items
@@ -1072,7 +1402,7 @@ struct TruncationNoticeRow: View {
             Image(systemName: "exclamationmark.triangle")
                 .font(.system(size: 11))
                 .foregroundStyle(Theme.californiaGold)
-            Text("Staples like yogurt and salads are hidden for brevity.")
+            Text("Staples like yogurt and salads are in each meal's drop-down.")
                 .font(.system(size: 12.5))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -1099,6 +1429,70 @@ struct RolloverNotice: View {
             }
             .padding(.vertical, 2)
         }
+    }
+}
+
+// MARK: - Food thumbnail
+
+/// A small photo of a dish, looked up online by name (see
+/// `FoodImageService`), so diners can see what an unfamiliar dish looks like.
+/// Shows a fork-and-knife placeholder until a photo arrives, or if none is
+/// found.
+struct FoodThumbnail: View {
+    let dishName: String
+    var size: CGFloat = 46
+
+    @State private var url: URL?
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .fill(Theme.card)
+            .frame(width: size, height: size)
+            .overlay {
+                CachedImage(url: url) {
+                    Image(systemName: "fork.knife")
+                        .font(.system(size: size * 0.32))
+                        .foregroundStyle(.secondary.opacity(0.6))
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .accessibilityHidden(true)
+            .task(id: dishName) {
+                url = await FoodImageService.shared.imageURL(for: dishName)
+            }
+    }
+}
+
+// MARK: - Fallback notice
+
+/// Shown atop a hall's menu when it posted nothing for the selected day, so
+/// the menu on screen isn't mistaken for that day's: either the next day the
+/// hall serves, or (for halls Cal Dining never posts) its typical menu.
+struct FallbackMenuNotice: View {
+    let fallback: FallbackMenu
+    let dayLabel: String
+
+    var body: some View {
+        Section {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "info.circle.fill")
+                    .foregroundStyle(Theme.notableGold)
+                Text(message)
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 0)
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    private var message: String {
+        if let date = fallback.date {
+            let day = DiningViewModel.label(for: date)
+            let shown = Calendar.current.isDateInTomorrow(date) ? day.lowercased() : day
+            return "No menu is posted for \(dayLabel.lowercased()), so this is \(shown)'s menu."
+        }
+        return "No daily menu is posted here, so this is a typical menu, pieced together from what they publish online."
     }
 }
 
@@ -1131,6 +1525,15 @@ struct MenuItemRow: View {
     @State private var facts: NutritionFacts?
 
     var body: some View {
+        HStack(spacing: 12) {
+            FoodThumbnail(dishName: item.name)
+            details
+        }
+        .padding(.vertical, 2)
+        .task { await loadFacts() }
+    }
+
+    private var details: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(item.name)
@@ -1150,8 +1553,6 @@ struct MenuItemRow: View {
                     .minimumScaleFactor(0.8)
             }
         }
-        .padding(.vertical, 2)
-        .task { await loadFacts() }
     }
 
     private func loadFacts() async {
