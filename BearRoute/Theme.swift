@@ -48,11 +48,13 @@ enum Theme {
             : UIColor(red: 0.12, green: 0.30, blue: 0.75, alpha: 1)
     })
 
-    /// Charcoal surface for the section drop-down panel. Deliberately a neutral
-    /// gray rather than the bar's blue, so the open menu reads as a separate
-    /// layer floating over the screen. Fixed in both appearances, since its
-    /// contents are always white.
-    static let menuPanel = Color(red: 0.16, green: 0.17, blue: 0.19)
+    /// Surface for the bottom tab bar: white in light mode and a raised
+    /// charcoal in dark mode, so it reads as a panel below the screen.
+    static let chrome = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.13, green: 0.14, blue: 0.16, alpha: 1)
+            : UIColor.white
+    })
 
     /// Card surface that adapts to the chosen appearance: the original dark
     /// charcoal in dark mode, and a soft light gray in light mode so cards read
@@ -62,16 +64,6 @@ enum Theme {
             ? UIColor(red: 0.11, green: 0.12, blue: 0.14, alpha: 1)
             : UIColor(red: 0.94, green: 0.95, blue: 0.97, alpha: 1)
     })
-}
-
-/// Layout shared by the photo-card lists on the Dining and Library tabs, so
-/// both read as one connected list rather than separate floating panels.
-enum CardList {
-    /// Narrower than the List's default row insets, so the photos run closer
-    /// to the screen edges and read larger. The tight vertical inset — paired
-    /// with cards that carry no padding of their own — leaves no gap between
-    /// consecutive cards inside a section.
-    static let rowInsets = EdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 8)
 }
 
 enum Campus {
