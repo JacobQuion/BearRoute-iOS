@@ -17,6 +17,7 @@
 import SwiftUI
 import UIKit
 import AVFoundation
+import LinkPresentation
 
 struct GameView: View {
     enum Side {
@@ -83,9 +84,11 @@ struct GameView: View {
     @State private var isNewBest = false
     /// Briefly true after the card is copied, to confirm it.
     @State private var didCopyCard = false
+    /// Presents the share sheet.
+    @State private var isSharing = false
 
-    /// Where friends can get the app.
-    private static let downloadLink = "https://bearroute-official.vercel.app"
+    /// Bear Route on the App Store — one tap from a shared score.
+    private static let appStoreLink = URL(string: "https://apps.apple.com/us/app/bear-route/id6798888577")!
 
     /// The game pauses while another tab is showing.
     @Environment(\.isSectionVisible) private var isSectionVisible
@@ -391,19 +394,17 @@ struct GameView: View {
     /// logo and wordmark, the score, and where to get the app.
     @MainActor
     private func renderShareCard() -> UIImage? {
-        let card = ScoreCard(chops: chops, trees: treesFelled, isNewBest: isNewBest,
-                             link: Self.downloadLink)
+        let card = ScoreCard(chops: chops, trees: treesFelled, isNewBest: isNewBest)
             .environment(\.colorScheme, .dark)
         let renderer = ImageRenderer(content: card)
         renderer.scale = 3
         return renderer.uiImage
     }
 
-    private var shareMessage: String {
-        let trees = treesFelled == 1 ? "1 tree" : "\(treesFelled) trees"
-        let boast = isNewBest ? "New high score! " : ""
-        return "\(boast)I chopped \(chops) logs and felled \(trees) in Timber! on Bear Route. "
-            + "Can you beat me? Get Bear Route: \(Self.downloadLink)"
+    /// The headline that goes out with a shared score.
+    private var shareTitle: String {
+        isNewBest ? "New Timber High Score! Download Bear Route."
+                  : "Beat my Timber score! Download Bear Route."
     }
 
     /// Share (text + image, to Messages or anywhere) and copy-image buttons
@@ -411,12 +412,10 @@ struct GameView: View {
     @ViewBuilder
     private var shareButtons: some View {
         if let shareCard {
-            let image = Image(uiImage: shareCard)
             HStack(spacing: 10) {
-                ShareLink(item: image,
-                          subject: Text("My Timber! score"),
-                          message: Text(shareMessage),
-                          preview: SharePreview("My Timber! score", image: image)) {
+                Button {
+                    isSharing = true
+                } label: {
                     PixelText(text: "SHARE", color: .white, style: .caption)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 14)
@@ -425,6 +424,16 @@ struct GameView: View {
                 }
                 .buttonStyle(SteadyButtonStyle())
                 .accessibilityLabel("Share score")
+                // The score image, the headline, and the App Store link go
+                // out together, so a friend can tap once to get the app.
+                .sheet(isPresented: $isSharing) {
+                    ActivityView(items: [
+                        ScoreImageItem(image: shareCard, title: shareTitle),
+                        shareTitle,
+                        Self.appStoreLink,
+                    ])
+                    .presentationDetents([.medium, .large])
+                }
 
                 Button {
                     UIPasteboard.general.image = shareCard
@@ -494,7 +503,6 @@ private struct ScoreCard: View {
     let chops: Int
     let trees: Int
     let isNewBest: Bool
-    let link: String
 
     var body: some View {
         ZStack {
@@ -519,7 +527,7 @@ private struct ScoreCard: View {
                           color: .white, style: .caption)
                 Spacer(minLength: 0)
                 PixelText(text: "CAN YOU BEAT ME?", color: .white, style: .caption)
-                PixelText(text: link.replacingOccurrences(of: "https://", with: "").uppercased(),
+                PixelText(text: "GET BEAR ROUTE ON THE APP STORE",
                           color: .white.opacity(0.85), style: .footer)
             }
             .padding(.vertical, 22)
@@ -527,6 +535,54 @@ private struct ScoreCard: View {
             .background(PixelPanel().opacity(0.55).padding(10))
         }
         .frame(width: 360, height: 360)
+    }
+}
+
+// MARK: - Share sheet
+
+/// The system share sheet, for sending several items at once (the score
+/// image, a headline, and the App Store link).
+private struct ActivityView: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
+/// The score image as a share item, giving the share sheet's header the
+/// headline and a thumbnail of the card.
+private final class ScoreImageItem: NSObject, UIActivityItemSource {
+    let image: UIImage
+    let title: String
+
+    init(image: UIImage, title: String) {
+        self.image = image
+        self.title = title
+    }
+
+    func activityViewControllerPlaceholderItem(_ controller: UIActivityViewController) -> Any {
+        image
+    }
+
+    func activityViewController(_ controller: UIActivityViewController,
+                                itemForActivityType activityType: UIActivity.ActivityType?) -> Any? {
+        image
+    }
+
+    func activityViewController(_ controller: UIActivityViewController,
+                                subjectForActivityType activityType: UIActivity.ActivityType?) -> String {
+        title
+    }
+
+    func activityViewControllerLinkMetadata(_ controller: UIActivityViewController) -> LPLinkMetadata? {
+        let metadata = LPLinkMetadata()
+        metadata.title = title
+        metadata.imageProvider = NSItemProvider(object: image)
+        metadata.iconProvider = NSItemProvider(object: image)
+        return metadata
     }
 }
 
