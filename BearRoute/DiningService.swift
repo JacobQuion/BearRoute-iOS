@@ -462,31 +462,129 @@ struct DiningHall: Identifiable, Hashable {
     /// An asset-catalog image to use instead of `imageURL`, when we've bundled
     /// a specific photo for this hall.
     var assetName: String? = nil
+    /// Days of the week it's closed, as `Calendar` weekday numbers
+    /// (1 = Sunday … 7 = Saturday).
+    var closedWeekdays: Set<Int> = []
+
+    /// The Cal Dining campus restaurants only open on weekdays.
+    private static let weekendsOff: Set<Int> = [1, 7]
+
+    func isClosed(on date: Date) -> Bool {
+        closedWeekdays.contains(Calendar.current.component(.weekday, from: date))
+    }
+
+    /// How the regular closure reads in the UI.
+    var closedLabel: String {
+        switch closedWeekdays {
+        case Self.weekendsOff: "Closed on weekends"
+        case [1]: "Closed Sundays"
+        default: "Closed today"
+        }
+    }
 
     private static func image(_ path: String) -> URL? {
         URL(string: "https://dining.berkeley.edu/wp-content/uploads/\(path)")
     }
 
     static let all: [DiningHall] = [
-        .init(id: "crossroads", name: "Crossroads", isResidential: true,
-              imageURL: nil, assetName: "CrossroadsBanner"),
         .init(id: "cafe3", name: "Café 3", isResidential: true,
               imageURL: image("2024/01/dining-commons-slide-cafe3-1.jpg")),
+        .init(id: "crossroads", name: "Crossroads", isResidential: true,
+              imageURL: nil, assetName: "CrossroadsBanner"),
         .init(id: "clarkkerr", name: "Clark Kerr Campus", isResidential: true,
               imageURL: image("2024/01/dining-commons-slide-ck-1.jpg")),
         .init(id: "foothill", name: "Foothill", isResidential: true,
               imageURL: nil, assetName: "FoothillBanner"),
         .init(id: "goldenbear", name: "The Golden Bear Café", isResidential: false,
-              imageURL: image("2025/01/restaurants-slide-gbc-1-scaled-700x400.jpg")),
+              imageURL: image("2025/01/restaurants-slide-gbc-1-scaled-700x400.jpg"),
+              closedWeekdays: weekendsOff),
         .init(id: "studentunion", name: "The Eateries at Student Union", isResidential: false,
-              imageURL: image("2024/11/restaurants-slide-eateries-1.jpg")),
-        .init(id: "browns", name: "Brown's", isResidential: false,
-              imageURL: image("2025/01/restaurants-slide-browns-1-scaled-700x400.jpg")),
-        .init(id: "localxdesign", name: "Local x Design", isResidential: false,
-              imageURL: image("2024/11/restaurants-slide-local-1.jpg")),
+              imageURL: image("2024/11/restaurants-slide-eateries-1.jpg"),
+              closedWeekdays: weekendsOff),
         .init(id: "gateway", name: "Gateway Café", isResidential: false,
-              imageURL: image("restaurants-gateway-7.30.26_KL-1038.jpg"))
+              imageURL: image("restaurants-gateway-7.30.26_KL-1038.jpg"),
+              closedWeekdays: weekendsOff),
+        // I-House runs its own dining commons, open every day.
+        .init(id: "ihouse", name: "International House", isResidential: false,
+              imageURL: URL(string: "https://ihouse.berkeley.edu/sites/default/files/general/diningcommons.jpg")),
+        .init(id: "localxdesign", name: "Local x Design", isResidential: false,
+              imageURL: image("2024/11/restaurants-slide-local-1.jpg"),
+              closedWeekdays: weekendsOff),
+        .init(id: "qualcomm", name: "Qualcomm Café", isResidential: false,
+              imageURL: image("metaslider-qualcomm-7.30.26_KL-2056-700x400.jpg"),
+              closedWeekdays: weekendsOff),
+        // Run by the Library, not Cal Dining, so it never appears in the
+        // menus feed; open Monday–Saturday.
+        .init(id: "fsm", name: "Free Speech Movement Café", isResidential: false,
+              imageURL: URL(string: "https://www.lib.berkeley.edu/sites/default/files/styles/webp/public/2026-09/fsm2-09494.jpg.webp?itok=B6-7MvGf"),
+              closedWeekdays: [1])
     ]
+
+    /// A fixed, typical menu for places that never post daily menus to Cal
+    /// Dining's feed, pieced together from what they publish online. No
+    /// nutrition keys, so items don't offer a nutrition lookup.
+    var typicalMenu: DiningLocation? {
+        func item(_ name: String, _ station: String) -> MenuItem {
+            MenuItem(name: name, tags: [], carbon: nil, station: station,
+                     location: "", recipeId: "", menuId: "")
+        }
+        switch id {
+        case "fsm":
+            // From the Library's FSM Café page (lib.berkeley.edu/about/
+            // fsm-cafe) — soups, salads and sandwiches — and its listed dishes.
+            return DiningLocation(name: name, periods: [
+                MenuPeriod(name: "All Day", items: [
+                    item("Soup of the Day", "Soups & Salads"),
+                    item("Chinese Chicken Salad", "Soups & Salads"),
+                    item("Turkey Avocado Panini", "Sandwiches"),
+                    item("Tuna Melt", "Sandwiches"),
+                    item("Asian Marinated Baked Tofu Sandwich", "Sandwiches"),
+                    item("BBQ Chicken Quesadilla", "Sandwiches"),
+                    item("Coffee & Espresso Drinks", "Drinks"),
+                ]),
+            ])
+        case "ihouse":
+            // From I-House's Dining Commons page (ihouse.berkeley.edu/
+            // dining-i-house/dining-commons-menu); mains rotate weekly.
+            return DiningLocation(name: name, periods: [
+                MenuPeriod(name: "All Day", items: [
+                    item("Rotating International Entrées", "Mains"),
+                    item("Vegan & Vegetarian Entrées", "Mains"),
+                    item("Pasta Bar", "Bars"),
+                    item("Salad Bar", "Bars"),
+                    item("Deli Bar", "Bars"),
+                    item("Soup of the Day", "Bars"),
+                    item("Desserts", "Desserts"),
+                ]),
+            ])
+        case "localxdesign":
+            break
+        default:
+            return nil
+        }
+        // Local x Design: from its Cal Dining page (dining.berkeley.edu/
+        // campus-restaurants/local-x-design) and the Daily Cal's coverage
+        // of its opening.
+        return DiningLocation(name: name, periods: [
+            MenuPeriod(name: "Breakfast", items: [
+                item("Boichik Bagel Breakfast Sandwich", "Bagels"),
+                item("Boichik Bagel with Cream Cheese", "Bagels"),
+                item("Salmon Lox Bagel", "Bagels"),
+                item("Peet's Coffee & Tea", "Drinks"),
+            ]),
+            MenuPeriod(name: "Lunch", items: [
+                item("Build-Your-Own Salad Bowl", "Bowls"),
+                item("Chicken Protein Bowl", "Bowls"),
+                item("Tofu Protein Bowl", "Bowls"),
+                item("Fresh Sandwiches", "Sandwiches"),
+                item("Salmon Handheld", "Sandwiches"),
+                item("Fries", "Sides"),
+                item("Baked Goods", "Sides"),
+                item("Grab-and-Go Meals", "Sides"),
+                item("Peet's Coffee & Tea", "Drinks"),
+            ]),
+        ])
+    }
 
     /// Loose comparison so "Clark_Kerr_Campus" from the page matches "Clark Kerr Campus".
     func matches(_ parsedName: String) -> Bool {
