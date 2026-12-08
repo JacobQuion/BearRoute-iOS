@@ -29,10 +29,21 @@ enum RSF {
     static let hoursPage = URL(string: "https://recwell.berkeley.edu/facilities/recreational-sports-facility-rsf/rsf-hours/")!
     static let cardioMeterPage = URL(string: "https://recwell.berkeley.edu/facilities/recreational-sports-facility-rsf/rsf-cardio-equipment-usage-meter/")!
     static let facilityPage = URL(string: "https://recwell.berkeley.edu/facilities/recreational-sports-facility-rsf/")!
+    /// The RSF Weight Room's virtual line, which opens once its crowd meter
+    /// reaches `queueThreshold` percent (per RecWell's Virtual Weight Room Line FAQs).
+    static let weightRoomQueue = URL(string: "https://417804.waitwell.us/join/48")!
+    static let queueThreshold = 95
+    /// Photo for the CMS meter card, from Rec Wellness's own facility page.
+    /// (The RSF card uses the bundled "RSFInterior" photo.)
+    static let cmsPhoto = URL(string: "https://recwell.berkeley.edu/wp-content/uploads/2020/01/memorial-stadium-fitness-center_1140x380.jpg")
     /// Native Apple Maps directions to the RSF.
     static let maps = URL(string: "https://maps.apple.com/?daddr=2301+Bancroft+Way,+Berkeley,+CA+94720&ll=37.868578,-122.265017")!
 
-    static let address = "2301 Bancroft Way, Berkeley, CA 94720"
+    static let address = "2301 Bancroft Way"
+
+    /// Native Apple Maps directions to the Memorial Stadium fitness center.
+    static let cmsMaps = URL(string: "https://maps.apple.com/?daddr=2227+Piedmont+Ave,+Berkeley,+CA+94720&ll=37.871029,-122.250690")!
+    static let cmsAddress = "2227 Piedmont Ave"
 }
 
 // MARK: - Occupancy scraper
@@ -140,54 +151,65 @@ struct OccupancyScraper: UIViewRepresentable {
     }
 }
 
-// MARK: - Crowd ring
+// MARK: - Crowd bar
 
-/// A native circular occupancy gauge: a ring that sweeps up from 0% to the
-/// live reading, its color sliding green → yellow → orange → red as it
-/// travels around, with the number counting up in step. The sweep replays
-/// every time the RSF tab is opened.
-struct CrowdRing: View {
+/// How full a facility is, in words, for the badge over its photo.
+enum CrowdLevel {
+    case quiet, moderate, busy, packed
+
+    init(percent: Int) {
+        switch percent {
+        case ..<30: self = .quiet
+        case ..<55: self = .moderate
+        case ..<80: self = .busy
+        default: self = .packed
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .quiet: "Not busy"
+        case .moderate: "Moderate"
+        case .busy: "Busy"
+        case .packed: "Packed"
+        }
+    }
+}
+
+/// A native occupancy meter: a capsule bar with diagonal stripes that fills
+/// from 0% up to the live reading, its color sliding green → yellow → orange
+/// → red as it grows, with the percentage counting up in step beside the
+/// facility's name. The fill replays every time the Gym tab is opened.
+struct CrowdMeter: View {
     let percent: Int?
+    let title: String
+    let subtitle: String
 
-    /// Drives the whole gauge. Animating this one value is what makes the arc
-    /// travel around the ring instead of snapping to its final length.
+    /// Drives the whole meter. Animating this one value is what makes the bar
+    /// grow instead of snapping to its final length.
     @State private var sweep: Double = 0
 
-    /// The in-flight sweep, held so a replay can cancel the one before it and
-    /// so a sweep isn't left running after the tab is switched away.
+    /// The in-flight fill, held so a replay can cancel the one before it and
+    /// so a fill isn't left running after the tab is switched away.
     @State private var sweepTask: Task<Void, Never>?
 
-    /// The RSF screen is never torn down — it just gets hidden behind another
-    /// section — so this, rather than `onAppear`, is what tells the ring it's
+    /// The Gym screen is never torn down — it just gets hidden behind another
+    /// section — so this, rather than `onAppear`, is what tells the meter it's
     /// being opened again.
     @Environment(\.isSectionVisible) private var isSectionVisible
 
     var body: some View {
-        ZStack {
-            Circle()
-                .stroke(Color.primary.opacity(0.12), lineWidth: 20)
-
-            // Kept in the hierarchy even before the first reading arrives, so
-            // the sweep has a 0% starting point to animate away from.
-            CrowdRingGauge(sweep: sweep)
-                .opacity(percent == nil ? 0 : 1)
-
-            if percent == nil {
-                ProgressView()
-            }
-        }
-        .frame(width: 210, height: 210)
-        // Every visit to the tab replays the sweep, so the ring always fills
-        // from 0 on screen rather than sitting at the number it was left on.
-        .onAppear { startSweep() }
-        .onChange(of: isSectionVisible) { _, _ in startSweep() }
-        .onChange(of: percent) { _, _ in startSweep() }
-        .onDisappear { sweepTask?.cancel() }
+        CrowdMeterGauge(sweep: sweep, isLoading: percent == nil,
+                        title: title, subtitle: subtitle)
+            .onAppear { startSweep() }
+            .onChange(of: isSectionVisible) { _, _ in startSweep() }
+            .onChange(of: percent) { _, _ in startSweep() }
+            .onDisappear { sweepTask?.cancel() }
     }
 
-    /// Rewinds the ring to 0 and sends it back up to the current reading.
+    /// Rewinds the bar to 0 and sends it back up to the current reading.
     /// While the tab is hidden it just parks at 0, so a reading that lands
-    /// offscreen still gets its full sweep the next time the tab is opened.
+    /// offscreen still gets its full fill the next time the tab is opened.
     private func startSweep() {
         sweepTask?.cancel()
         sweep = 0
@@ -195,43 +217,78 @@ struct CrowdRing: View {
 
         sweepTask = Task { @MainActor in
             // Let the rewind render before animating. Set back to back, the
-            // two updates coalesce and the arc eases from wherever it was
-            // left instead of travelling the whole way up from 0.
+            // two updates coalesce and the bar eases from wherever it was
+            // left instead of growing the whole way up from 0.
             try? await Task.sleep(for: .milliseconds(30))
             guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 1.4)) {
+            withAnimation(.easeOut(duration: 1.2)) {
                 sweep = Double(percent)
             }
         }
     }
 }
 
-/// The animating half of ``CrowdRing``. Conforming the view itself to
-/// `Animatable` means SwiftUI re-runs `body` on every frame of the sweep, so
-/// the arc, its color, and the readout all track the same in-flight value.
+/// The animating half of ``CrowdMeter``. Conforming the view itself to
+/// `Animatable` means SwiftUI re-runs `body` on every frame of the fill, so
+/// the bar, its color, and the readout all track the same in-flight value.
 @Animatable
-private struct CrowdRingGauge: View {
+private struct CrowdMeterGauge: View {
     var sweep: Double
+    @AnimatableIgnored var isLoading: Bool
+    @AnimatableIgnored var title: String
+    @AnimatableIgnored var subtitle: String
+
+    private var fraction: Double { min(max(sweep, 0), 100) / 100 }
 
     var body: some View {
-        ZStack {
-            Circle()
-                .trim(from: 0, to: min(max(sweep, 0), 100) / 100)
-                .stroke(Self.color(at: sweep),
-                        style: StrokeStyle(lineWidth: 20, lineCap: .round))
-                .rotationEffect(.degrees(-90))
+        let color = Self.color(at: sweep)
 
-            Text("\(Int(sweep.rounded()))%")
-                .font(.system(size: 46, weight: .bold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(.primary)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    Text(subtitle)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                if isLoading {
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    Text("\(Int(sweep.rounded()))%")
+                        .font(.system(size: 30, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(color)
+                }
+            }
+
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.primary.opacity(0.10))
+                    Capsule()
+                        .fill(color)
+                        .overlay { DiagonalStripes().clipShape(Capsule()) }
+                        .frame(width: max(geo.size.width * fraction, fraction > 0 ? 16 : 0))
+                }
+            }
+            .frame(height: 16)
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue(isLoading ? "Loading" : "\(Int(sweep.rounded())) percent full")
     }
 
-    /// The color the arc passes through on its way up: calm green while the
+    /// The color the bar passes through on its way up: calm green while the
     /// room is quiet, then yellow, orange, and red once it's packed. Stops are
     /// bunched low so even a middling reading like 50% crosses two of them —
-    /// the color visibly travels with the arc rather than settling on one hue.
+    /// the color visibly travels with the bar rather than settling on one hue.
     private static let stops: [(mark: Double, color: Color)] = [
         (0,   Color(red: 0.13, green: 0.78, blue: 0.44)),
         (30,  Color(red: 0.85, green: 0.86, blue: 0.20)),
@@ -242,7 +299,7 @@ private struct CrowdRingGauge: View {
 
     /// The point on that scale for a given reading, interpolated between the
     /// surrounding stops so the hue slides continuously instead of snapping.
-    private static func color(at percent: Double) -> Color {
+    static func color(at percent: Double) -> Color {
         let value = min(max(percent, 0), 100)
         guard let upper = stops.firstIndex(where: { $0.mark >= value }), upper > 0 else {
             return stops[0].color
@@ -250,6 +307,50 @@ private struct CrowdRingGauge: View {
         let low = stops[upper - 1], high = stops[upper]
         return low.color.mix(with: high.color,
                              by: (value - low.mark) / (high.mark - low.mark))
+    }
+}
+
+/// Light diagonal stripes laid over the bar's fill, drifting slowly sideways
+/// like a barber pole. They hold still with Reduce Motion on.
+private struct DiagonalStripes: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var drift = false
+
+    /// Distance between one stripe and the next.
+    private static let spacing: CGFloat = 10
+
+    var body: some View {
+        StripesShape(spacing: Self.spacing)
+            .fill(Color.white.opacity(0.22))
+            .offset(x: drift ? Self.spacing : 0)
+            .onAppear {
+                guard !reduceMotion else { return }
+                withAnimation(.linear(duration: 0.8).repeatForever(autoreverses: false)) {
+                    drift = true
+                }
+            }
+            .allowsHitTesting(false)
+    }
+}
+
+/// Parallelogram stripes leaning 45°, starting one stripe before the leading
+/// edge so the drift never shows a gap.
+private struct StripesShape: Shape {
+    let spacing: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let width = spacing / 2
+        var x = rect.minX - spacing - rect.height
+        while x < rect.maxX + spacing {
+            path.move(to: CGPoint(x: x, y: rect.maxY))
+            path.addLine(to: CGPoint(x: x + rect.height, y: rect.minY))
+            path.addLine(to: CGPoint(x: x + rect.height + width, y: rect.minY))
+            path.addLine(to: CGPoint(x: x + width, y: rect.maxY))
+            path.closeSubpath()
+            x += spacing
+        }
+        return path
     }
 }
 
@@ -275,11 +376,14 @@ struct GymView: View {
                                    title: "RSF Weight Room",
                                    subtitle: "Recreational Sports Facility",
                                    url: RSF.weightRoomMeter,
+                                   photoAsset: "RSFInterior",
+                                   queueURL: RSF.weightRoomQueue,
                                    reloadCount: $reloadCount)
                     CrowdMeterCard(badge: "CMS",
                                    title: "Memorial Stadium Fitness Center",
                                    subtitle: "California Memorial Stadium",
                                    url: RSF.cmsMeter,
+                                   photoURL: RSF.cmsPhoto,
                                    reloadCount: $reloadCount)
                     infoCard
                 }
@@ -303,155 +407,197 @@ struct GymView: View {
 
     private var infoCard: some View {
         VStack(alignment: .leading, spacing: 0) {
-            row(icon: "figure.run", title: "Cardio equipment meter", url: RSF.cardioMeterPage)
-            Divider().padding(.leading, 44)
-            row(icon: "clock", title: "RSF hours", url: RSF.hoursPage)
-            Divider().padding(.leading, 44)
-            row(icon: "clock", title: "Memorial Stadium (CMS) hours", url: RSF.cmsHoursPage)
-            Divider().padding(.leading, 44)
-            mapsRow
-            Divider().padding(.leading, 44)
-            row(icon: "building.2", title: "About the facility", url: RSF.facilityPage)
+            row(icon: "figure.run", title: "Cardio Equipment Meter", url: RSF.cardioMeterPage)
+            divider
+            row(icon: "clock.fill", title: "RSF Hours", url: RSF.hoursPage)
+            divider
+            row(icon: "clock.fill", title: "Memorial Stadium Hours", url: RSF.cmsHoursPage)
+            divider
+            row(icon: "map.fill", title: "Directions to the RSF",
+                detail: "\(RSF.address) · Apple Maps", url: RSF.maps)
+            divider
+            row(icon: "map.fill", title: "Directions to Memorial Stadium",
+                detail: "\(RSF.cmsAddress) · Apple Maps", url: RSF.cmsMaps)
+            divider
+            row(icon: "building.2.fill", title: "About the RSF", url: RSF.facilityPage)
         }
         .padding(.vertical, 4)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 16))
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 
-    /// A directions row that makes clear it opens the native Apple Maps app,
-    /// with the RSF's street address shown beneath.
-    private var mapsRow: some View {
-        Link(destination: RSF.maps) {
-            HStack(spacing: 12) {
-                Image(systemName: "map.fill")
-                    .foregroundStyle(Theme.californiaGold)
-                    .frame(width: 20)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Directions in Apple Maps")
-                        .font(.subheadline)
-                        .foregroundStyle(.primary)
-                    Text(RSF.address)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "arrow.up.right")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-        }
+    /// Inset to line up with the row titles, past the icon tile.
+    private var divider: some View {
+        Divider().padding(.leading, 58)
     }
 
-    private func row(icon: String, title: String, url: URL) -> some View {
+    /// A link row: a gold icon on a soft tile, the title (with an optional
+    /// one-line detail beneath), and a chevron. Plain-styled so the link
+    /// tint doesn't turn every label blue.
+    private func row(icon: String, title: String, detail: String? = nil, url: URL) -> some View {
         Link(destination: url) {
             HStack(spacing: 12) {
                 Image(systemName: icon)
+                    .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(Theme.californiaGold)
-                    .frame(width: 20)
-                Text(title)
-                    .font(.subheadline)
-                    .foregroundStyle(.primary)
-                    .multilineTextAlignment(.leading)
+                    .frame(width: 32, height: 32)
+                    .background(Theme.californiaGold.opacity(0.15),
+                                in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                    if let detail {
+                        Text(detail)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
                 Spacer(minLength: 0)
-                Image(systemName: "arrow.up.right")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 12)
+            .padding(.vertical, 10)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
     }
 }
 
 // MARK: - Crowd meter card
 
-/// One facility's live crowd meter: a badge and name saying which gym it is,
-/// over the animated ``CrowdRing``. Each card owns its own scraper and
-/// reading, so the RSF and CMS meters load and fail independently.
+/// One facility's live crowd meter as a single card: the gym's photo with a
+/// crowd-level badge over it, then the name, the live percentage and a
+/// striped ``CrowdMeter`` bar. When the facility has a virtual line and the
+/// meter reaches its threshold, a "Join the line" link appears below. Each
+/// card owns its own scraper and reading, so the RSF and CMS meters load and
+/// fail independently.
 struct CrowdMeterCard: View {
     /// Short tag for the facility, e.g. "RSF" or "CMS".
     let badge: String
     let title: String
     let subtitle: String
     let url: URL
+    var photoURL: URL? = nil
+    /// A bundled photo, used instead of `photoURL` when given.
+    var photoAsset: String? = nil
+    /// The facility's virtual line, offered once the meter reaches
+    /// `RSF.queueThreshold`.
+    var queueURL: URL? = nil
     /// Shared with the screen, so pull-to-refresh reloads every meter.
     @Binding var reloadCount: Int
 
     @State private var meterState: MeterLoadState = .loading
     @State private var occupancy: Int?
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                Text(badge)
-                    .font(.caption.weight(.heavy))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(Capsule().fill(Theme.lawrence))
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title)
-                        .font(.headline)
-                        .foregroundStyle(Theme.readableBlue)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                    Text(subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
+    private var isUnavailable: Bool { meterState == .failed && occupancy == nil }
 
-            ZStack {
-                // Offscreen data source: loads Density's widget and scrapes the
-                // percentage. Kept in the hierarchy (opacity 0) so its JS runs.
-                OccupancyScraper(url: url, reloadCount: reloadCount,
-                                 occupancy: $occupancy, loadState: $meterState)
-                    .frame(width: 240, height: 240)
-                    .opacity(0)
-                    .allowsHitTesting(false)
-
-                if meterState == .failed && occupancy == nil {
-                    meterUnavailable
-                } else {
-                    CrowdRing(percent: occupancy)
-                }
-            }
-            .frame(maxWidth: .infinity)
-            .frame(height: 260)
-
-            Text("Live \(badge) occupancy · pull down to refresh")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .center)
-        }
-        .padding(14)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 20))
+    /// The virtual line link, when there is one and the room is full enough
+    /// for it to be open.
+    private var openQueue: URL? {
+        guard let queueURL, let occupancy, occupancy >= RSF.queueThreshold else { return nil }
+        return queueURL
     }
 
-    /// Shown over the meter when its embedded page can't reach the network.
-    private var meterUnavailable: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "wifi.exclamationmark")
-                .font(.system(size: 34))
-                .foregroundStyle(Theme.californiaGold)
-            Text("Couldn't load the \(badge) crowd meter")
-                .font(.subheadline.weight(.semibold))
-                .multilineTextAlignment(.center)
-            Text("Check your connection and try again.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            DiningImage(url: photoURL, assetName: photoAsset, height: 170, cornerRadius: 18)
+                .overlay(alignment: .topLeading) {
+                    if let occupancy {
+                        levelBadge(CrowdLevel(percent: occupancy))
+                            .padding(10)
+                            .transition(.opacity)
+                    }
+                }
+
+            if isUnavailable {
+                unavailableRow
+            } else {
+                CrowdMeter(percent: occupancy, title: title, subtitle: subtitle)
+            }
+
+            if let openQueue {
+                queueLink(openQueue)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .padding(12)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .animation(.easeInOut(duration: 0.3), value: occupancy)
+        .background {
+            // Offscreen data source: loads Density's widget and scrapes the
+            // percentage. Kept in the hierarchy (opacity 0) so its JS runs.
+            OccupancyScraper(url: url, reloadCount: reloadCount,
+                             occupancy: $occupancy, loadState: $meterState)
+                .frame(width: 240, height: 240)
+                .opacity(0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+
+    /// "Busy", "Packed", … in a frosted pill over the photo.
+    private func levelBadge(_ level: CrowdLevel) -> some View {
+        HStack(spacing: 6) {
+            Circle()
+                .fill(CrowdMeterGauge.color(at: Double(occupancy ?? 0)))
+                .frame(width: 8, height: 8)
+            Text(level.label)
+        }
+        .font(.caption.weight(.bold))
+        .foregroundStyle(.white)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(.black.opacity(0.55), in: Capsule())
+    }
+
+    /// A prominent link into the facility's virtual line.
+    private func queueLink(_ url: URL) -> some View {
+        Link(destination: url) {
+            HStack(spacing: 10) {
+                Image(systemName: "person.3.sequence.fill")
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Join the Weight Room Line")
+                        .font(.subheadline.weight(.semibold))
+                    Text("Virtual line is open at \(RSF.queueThreshold)%+ capacity")
+                        .font(.caption)
+                        .opacity(0.85)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "arrow.up.right")
+                    .font(.caption.weight(.bold))
+            }
+            .foregroundStyle(.black)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            .background(Theme.californiaGold, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+    }
+
+    /// Stands in for the meter when its page couldn't be reached.
+    private var unavailableRow: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.headline)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Text("Couldn't load the \(badge) crowd meter")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
             Button("Retry") {
                 reloadCount += 1
             }
             .buttonStyle(.borderedProminent)
             .tint(Theme.control)
         }
-        .padding()
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Theme.card)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
     }
 }
 
