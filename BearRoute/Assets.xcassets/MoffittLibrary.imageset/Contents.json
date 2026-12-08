@@ -1,0 +1,12 @@
+{
+  "images" : [
+    {
+      "filename" : "moffitt-library.jpg",
+      "idiom" : "universal"
+    }
+  ],
+  "info" : {
+    "author" : "xcode",
+    "version" : 1
+  }
+}
