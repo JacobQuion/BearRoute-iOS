@@ -50,6 +50,9 @@ struct Library: Identifiable, Hashable {
 
     var statusText: String { isOpen ? "Open" : "Closed" }
 
+    /// A bundled photo that replaces the web one, if the branch has one.
+    var assetName: String? { LibraryService.photoAssets[name] }
+
     /// The name shown in the UI. A couple of branches get a friendlier label
     /// than the site's official name.
     var displayName: String {
@@ -200,17 +203,23 @@ struct LibraryService {
         return ns.substring(with: match.range(at: 1))
     }
 
-    /// Photos used in place of the hours page's own, by branch name. Main
-    /// Stacks shows its spiral staircase.
-    private static let photoOverrides: [String: URL] = [
-        "Main (Gardner) Stacks": URL(string: "https://upload.wikimedia.org/wikipedia/commons/thumb/0/08/Gardner_%28MAIN%29_Stacks_stairs_1.JPG/960px-Gardner_%28MAIN%29_Stacks_stairs_1.JPG")!,
+    /// Photos used in place of the hours page's own, by branch name.
+    private static let photoOverrides: [String: URL] = [:]
+
+    /// Photos bundled in the asset catalog, by branch name, shown in place of
+    /// any web photo. Doe shows its North Reading Room; Moffitt shows its
+    /// exterior at dusk; Main Stacks shows its spiral staircase from below;
+    /// Bancroft shows its Heller Reading Room.
+    static let photoAssets: [String: String] = [
+        "Doe Library": "DoeReadingRoom",
+        "Moffitt Library": "MoffittLibrary",
+        "Main (Gardner) Stacks": "StacksStaircase",
+        "Bancroft Library": "BancroftLibrary",
     ]
 
     /// Credit lines the override photos' licenses require, shown under the
     /// photo on the branch's page.
-    static let photoCredits: [String: String] = [
-        "Main (Gardner) Stacks": "Photo: BrokenSphere / Wikimedia Commons, CC BY-SA 3.0",
-    ]
+    static let photoCredits: [String: String] = [:]
 
     private static func absoluteURL(from href: String?) -> URL? {
         guard let href, !href.isEmpty else { return nil }
