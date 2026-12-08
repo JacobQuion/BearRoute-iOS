@@ -56,6 +56,10 @@ struct GameView: View {
     /// How many logs of trunk fit on screen above the stump.
     static let visibleSegments = 7
 
+    /// Switches the app back to the Dining tab, offered once a run ends so
+    /// players have an obvious way out of the game.
+    var onReturnToDining: () -> Void = {}
+
     /// The trunk, bottom log first.
     @State private var segments: [Segment] = []
     @State private var player: Side = .left
@@ -82,8 +86,6 @@ struct GameView: View {
     /// that run set a new best.
     @State private var shareCard: UIImage?
     @State private var isNewBest = false
-    /// Briefly true after the card is copied, to confirm it.
-    @State private var didCopyCard = false
     /// Presents the share sheet.
     @State private var isSharing = false
 
@@ -274,12 +276,23 @@ struct GameView: View {
                 }
             }
             if let button {
-                PixelButton(title: button.0, action: button.1)
-                    .frame(width: 200)
-                    .padding(.top, 4)
+                // The banner's action on the left, Share on the right.
+                HStack(spacing: 10) {
+                    PixelButton(title: button.0, action: button.1)
+                    if sharing {
+                        shareButton
+                    }
+                }
+                .frame(maxWidth: sharing && shareCard != nil ? 320 : 200)
+                .padding(.top, 4)
             }
             if sharing {
-                shareButtons
+                // End-of-run banners also lead back to the rest of the app.
+                PixelButton(title: "BACK TO DINING") {
+                    TimberSounds.shared.stop()
+                    onReturnToDining()
+                }
+                .frame(maxWidth: 320)
             }
         }
         .padding(.vertical, 22)
@@ -384,7 +397,6 @@ struct GameView: View {
         isNewBest = chops > bestChops
         bestChops = max(bestChops, chops)
         bestTrees = max(bestTrees, treesFelled)
-        didCopyCard = false
         shareCard = renderShareCard()
     }
 
@@ -407,53 +419,20 @@ struct GameView: View {
                   : "Beat my Timber score! Download Bear Route."
     }
 
-    /// Share (text + image, to Messages or anywhere) and copy-image buttons
-    /// for the end-of-run banners.
+    /// Shares the score (to Messages or anywhere) from the end-of-run banners.
     @ViewBuilder
-    private var shareButtons: some View {
+    private var shareButton: some View {
         if let shareCard {
-            HStack(spacing: 10) {
-                Button {
-                    isSharing = true
-                } label: {
-                    PixelText(text: "SHARE", color: .white, style: .caption)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
-                        .background(PixelPanel())
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(SteadyButtonStyle())
+            PixelButton(title: "SHARE") { isSharing = true }
                 .accessibilityLabel("Share score")
-                // The score image, the headline, and the App Store link go
-                // out together, so a friend can tap once to get the app.
+                // Only the App Store link goes out, with the score card as its
+                // preview, so tapping the shared score opens the App Store.
                 .sheet(isPresented: $isSharing) {
                     ActivityView(items: [
-                        ScoreImageItem(image: shareCard, title: shareTitle),
-                        shareTitle,
-                        Self.appStoreLink,
+                        ScoreLinkItem(url: Self.appStoreLink, image: shareCard, title: shareTitle),
                     ])
                     .presentationDetents([.medium, .large])
                 }
-
-                Button {
-                    UIPasteboard.general.image = shareCard
-                    didCopyCard = true
-                    Task {
-                        try? await Task.sleep(for: .seconds(1.5))
-                        didCopyCard = false
-                    }
-                } label: {
-                    PixelText(text: didCopyCard ? "COPIED!" : "COPY IMAGE",
-                              color: didCopyCard ? PixelPalette.loadingGreen : .white, style: .caption)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
-                        .background(PixelPanel())
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(SteadyButtonStyle())
-                .accessibilityLabel(didCopyCard ? "Copied" : "Copy score image")
-            }
-            .frame(maxWidth: 320)
         }
     }
 
@@ -540,8 +519,7 @@ private struct ScoreCard: View {
 
 // MARK: - Share sheet
 
-/// The system share sheet, for sending several items at once (the score
-/// image, a headline, and the App Store link).
+/// The system share sheet.
 private struct ActivityView: UIViewControllerRepresentable {
     let items: [Any]
 
@@ -552,24 +530,27 @@ private struct ActivityView: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
-/// The score image as a share item, giving the share sheet's header the
-/// headline and a thumbnail of the card.
-private final class ScoreImageItem: NSObject, UIActivityItemSource {
+/// The App Store link as a share item, dressed with the score card and
+/// headline as its link preview. Messages shows it as a single rich link, so
+/// tapping the score takes a friend straight to the App Store.
+private final class ScoreLinkItem: NSObject, UIActivityItemSource {
+    let url: URL
     let image: UIImage
     let title: String
 
-    init(image: UIImage, title: String) {
+    init(url: URL, image: UIImage, title: String) {
+        self.url = url
         self.image = image
         self.title = title
     }
 
     func activityViewControllerPlaceholderItem(_ controller: UIActivityViewController) -> Any {
-        image
+        url
     }
 
     func activityViewController(_ controller: UIActivityViewController,
                                 itemForActivityType activityType: UIActivity.ActivityType?) -> Any? {
-        image
+        url
     }
 
     func activityViewController(_ controller: UIActivityViewController,
@@ -579,6 +560,8 @@ private final class ScoreImageItem: NSObject, UIActivityItemSource {
 
     func activityViewControllerLinkMetadata(_ controller: UIActivityViewController) -> LPLinkMetadata? {
         let metadata = LPLinkMetadata()
+        metadata.originalURL = url
+        metadata.url = url
         metadata.title = title
         metadata.imageProvider = NSItemProvider(object: image)
         metadata.iconProvider = NSItemProvider(object: image)
