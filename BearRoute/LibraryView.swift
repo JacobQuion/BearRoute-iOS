@@ -264,7 +264,7 @@ struct LibraryView: View {
     // MARK: List
 
     /// Laid out like the Dining tab: the day/search bar, a strip of round
-    /// branch thumbnails (tap to favorite), the favorites as big photo cards,
+    /// branch thumbnails, the favorites as big photo cards,
     /// then every other branch as a compact row. A search swaps everything
     /// below the bar for the matching branches.
     private var list: some View {
@@ -310,7 +310,8 @@ struct LibraryView: View {
     // MARK: Library strip
 
     /// Every branch as a round thumbnail in a horizontal row, the marquee
-    /// ones first. Tapping one favorites it; long-press offers its details.
+    /// ones first, matching the Dining tab's hall strip. Tapping one favorites
+    /// it; long-press offers its details.
     private var libraryStrip: some View {
         Section {
             ScrollView(.horizontal, showsIndicators: false) {
@@ -324,14 +325,6 @@ struct LibraryView: View {
             }
             .listRowInsets(EdgeInsets())
             .listRowBackground(Color.clear)
-        } header: {
-            HStack {
-                Spacer()
-                Text("Tap to favorite")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .textCase(nil)
-            }
         }
     }
 
@@ -341,7 +334,7 @@ struct LibraryView: View {
             toggleFavorite(library)
         } label: {
             VStack(spacing: 6) {
-                LibraryImage(url: library.imageURL, height: 64, width: 64, cornerRadius: 32)
+                LibraryImage(url: library.imageURL, assetName: library.assetName, height: 64, width: 64, cornerRadius: 32)
                     .padding(3)
                     .overlay(
                         Circle().stroke(favorite ? Theme.lawrence : Color.primary.opacity(0.12),
@@ -356,14 +349,6 @@ struct LibraryView: View {
                             .frame(width: 22, height: 22)
                             .background(Circle().fill(favorite ? Color.pink : Theme.foundersRock))
                             .overlay(Circle().stroke(Color(.systemGroupedBackground), lineWidth: 2.5))
-                    }
-                    // An open/closed dot, like the Dining strip's live badge.
-                    .overlay(alignment: .topTrailing) {
-                        Circle()
-                            .fill(library.isOpen ? Color.green : Color.gray)
-                            .frame(width: 12, height: 12)
-                            .overlay(Circle().stroke(Color(.systemGroupedBackground), lineWidth: 2.5))
-                            .padding(4)
                     }
                 Text(shortName(for: library))
                     .font(.caption2.weight(favorite ? .semibold : .medium))
@@ -448,7 +433,7 @@ struct LibraryView: View {
     /// the heart can be its own button inside the card.)
     private func favoriteCard(for library: Library) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            LibraryImage(url: library.imageURL, height: 200, cornerRadius: 22)
+            LibraryImage(url: library.imageURL, assetName: library.assetName, height: 200, cornerRadius: 22)
                 .overlay(alignment: .topTrailing) {
                     Button {
                         toggleFavorite(library)
@@ -479,7 +464,7 @@ struct LibraryView: View {
                 }
 
             HStack(spacing: 12) {
-                LibraryImage(url: library.imageURL, height: 44, width: 44, cornerRadius: 22)
+                LibraryImage(url: library.imageURL, assetName: library.assetName, height: 44, width: 44, cornerRadius: 22)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(library.displayName)
                         .font(.headline)
@@ -539,7 +524,7 @@ struct LibraryView: View {
             selected = library
         } label: {
             HStack(spacing: 12) {
-                LibraryImage(url: library.imageURL, height: 52, width: 52, cornerRadius: 12)
+                LibraryImage(url: library.imageURL, assetName: library.assetName, height: 52, width: 52, cornerRadius: 12)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(library.displayName)
                         .font(.headline)
@@ -725,6 +710,8 @@ struct CachedImage<Placeholder: View>: View {
 /// the circular thumbnails in the library strip.
 struct LibraryImage: View {
     let url: URL?
+    /// A bundled photo, used instead of `url` when set.
+    var assetName: String? = nil
     let height: CGFloat
     var width: CGFloat? = nil
     var cornerRadius: CGFloat = 12
@@ -734,10 +721,16 @@ struct LibraryImage: View {
             .fill(Theme.card)
             .frame(width: width, height: height)
             .overlay {
-                CachedImage(url: url) {
-                    Image(systemName: "books.vertical.fill")
-                        .font(.system(size: min(30, height * 0.4)))
-                        .foregroundStyle(Theme.californiaGold.opacity(0.6))
+                if let assetName {
+                    Image(assetName)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    CachedImage(url: url) {
+                        Image(systemName: "books.vertical.fill")
+                            .font(.system(size: min(30, height * 0.4)))
+                            .foregroundStyle(Theme.californiaGold.opacity(0.6))
+                    }
                 }
             }
             .frame(maxWidth: width ?? .infinity)
@@ -757,7 +750,7 @@ struct LibraryDetailView: View {
     var body: some View {
         List {
             Section {
-                LibraryImage(url: library.imageURL, height: 180)
+                LibraryImage(url: library.imageURL, assetName: library.assetName, height: 180)
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
             } footer: {
