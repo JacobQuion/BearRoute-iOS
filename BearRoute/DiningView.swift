@@ -600,14 +600,6 @@ struct DiningView: View {
             }
             .listRowInsets(EdgeInsets())
             .listRowBackground(Color.clear)
-        } header: {
-            HStack {
-                Spacer()
-                Text("Tap to favorite")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .textCase(nil)
-            }
         }
     }
 
@@ -658,7 +650,6 @@ struct DiningView: View {
     /// A name short enough to sit under a thumbnail.
     private func shortName(for hall: DiningHall) -> String {
         switch hall.id {
-        case "clarkkerr": "Clark Kerr"
         case "goldenbear": "Golden Bear"
         case "studentunion": "Student Union"
         case "qualcomm": "Qualcomm"
@@ -785,22 +776,32 @@ struct DiningView: View {
         .background(Capsule().fill(fill))
     }
 
-    // MARK: Campus restaurants
+    // MARK: More dining options
 
-    /// Every campus restaurant and café as a compact row, so each menu is one
-    /// tap away. Uses the same type as the favorite cards' captions.
+    /// Every hall that isn't favorited, in the strip's order.
+    private var otherHalls: [DiningHall] {
+        DiningHall.all.filter { !favoriteIDs.contains($0.id) }
+    }
+
+    /// Every hall and café not already shown as a favorite card, as a compact
+    /// row, so each menu is one tap away. Uses the same type as the favorite
+    /// cards' captions. Hidden once everything is favorited.
+    @ViewBuilder
     private var moreSection: some View {
-        Section {
-            ForEach(DiningHall.all.filter { !$0.isResidential }) { hall in
-                Button {
-                    openMenu(for: hall)
-                } label: {
-                    compactRow(for: hall)
+        if !otherHalls.isEmpty {
+            Section {
+                ForEach(otherHalls) { hall in
+                    Button {
+                        openMenu(for: hall)
+                    } label: {
+                        compactRow(for: hall)
+                    }
+                    .buttonStyle(.plain)
+                    .transition(.opacity)
                 }
-                .buttonStyle(.plain)
+            } header: {
+                sectionTitle("More Dining Options")
             }
-        } header: {
-            sectionTitle("Campus Restaurants")
         }
     }
 
@@ -1432,37 +1433,6 @@ struct RolloverNotice: View {
     }
 }
 
-// MARK: - Food thumbnail
-
-/// A small photo of a dish, looked up online by name (see
-/// `FoodImageService`), so diners can see what an unfamiliar dish looks like.
-/// Shows a fork-and-knife placeholder until a photo arrives, or if none is
-/// found.
-struct FoodThumbnail: View {
-    let dishName: String
-    var size: CGFloat = 46
-
-    @State private var url: URL?
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .fill(Theme.card)
-            .frame(width: size, height: size)
-            .overlay {
-                CachedImage(url: url) {
-                    Image(systemName: "fork.knife")
-                        .font(.system(size: size * 0.32))
-                        .foregroundStyle(.secondary.opacity(0.6))
-                }
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .accessibilityHidden(true)
-            .task(id: dishName) {
-                url = await FoodImageService.shared.imageURL(for: dishName)
-            }
-    }
-}
-
 // MARK: - Fallback notice
 
 /// Shown atop a hall's menu when it posted nothing for the selected day, so
@@ -1524,20 +1494,29 @@ struct MenuItemRow: View {
 
     @State private var facts: NutritionFacts?
 
+    /// Notable dishes (the ones in the hall's "Notable Dishes" list) get a
+    /// gold star and a tinted row so they stand out in the full menu.
+    private var isNotable: Bool { DiningViewModel.isNotable(item.name) }
+
     var body: some View {
-        HStack(spacing: 12) {
-            FoodThumbnail(dishName: item.name)
-            details
-        }
+        details
         .padding(.vertical, 2)
+        .listRowBackground(isNotable ? Theme.notableGold.opacity(0.18) : nil)
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(isNotable ? "Notable dish" : "")
         .task { await loadFacts() }
     }
 
     private var details: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
+                if isNotable {
+                    Image(systemName: "star.fill")
+                        .font(.caption)
+                        .foregroundStyle(Theme.notableGold)
+                }
                 Text(item.name)
-                    .font(.subheadline)
+                    .font(.subheadline.weight(isNotable ? .semibold : .regular))
                 if let serving = facts?.servingSize, !serving.isEmpty {
                     Text(serving)
                         .font(.caption2.weight(.semibold))
