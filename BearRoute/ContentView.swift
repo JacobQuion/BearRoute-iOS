@@ -16,7 +16,7 @@ extension EnvironmentValues {
     @Entry var isSectionVisible = true
 
     /// Bumped each time the top bar's refresh button is tapped for the
-    /// section a view belongs to. Sections reload when it changes.
+    /// section a view belongs to. Sections reload when it changes.i just want
     @Entry var refreshToken = 0
 }
 
@@ -30,6 +30,9 @@ struct ContentView: View {
 
     /// Owned here alongside the library model, so both survive tab switches.
     @StateObject private var diningModel = DiningViewModel()
+
+    /// Owned here too, so loaded events survive tab switches.
+    @StateObject private var eventsModel = EventsViewModel()
 
     /// How many times each section's refresh has been requested from the top
     /// bar, handed to that section as its `refreshToken`.
@@ -65,6 +68,7 @@ struct ContentView: View {
         isTabLoading
             || (section == .dining && (diningModel.isLoading || diningModel.isLoadingFallbacks))
             || (section == .library && libraryModel.isLoading)
+            || (section == .events && eventsModel.isLoading)
     }
 
     var body: some View {
@@ -132,7 +136,13 @@ struct ContentView: View {
         case .dining: DiningView(model: diningModel)
         case .library: LibraryView(model: libraryModel)
         case .gym: GymView()
-        case .game: GameView()
+        case .events: EventsView(model: eventsModel)
+        case .game:
+            GameView {
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.8)) {
+                    self.section = .dining
+                }
+            }
         }
     }
 
@@ -161,9 +171,7 @@ struct ContentView: View {
                     }
                 } label: {
                     VStack(spacing: 4) {
-                        Image(systemName: item.icon)
-                            .font(.system(size: 21, weight: isSelected ? .semibold : .regular))
-                            .symbolEffect(.bounce, value: isSelected)
+                        TabIcon(section: item, isSelected: isSelected)
                             .frame(height: 26)
                         Text(item.tabTitle)
                             .font(.caption2.weight(isSelected ? .bold : .medium))
@@ -196,7 +204,7 @@ struct ContentView: View {
 
 /// The app's top-level sections, surfaced through the bottom tab bar.
 enum AppSection: String, CaseIterable, Identifiable {
-    case dining, library, gym, game
+    case dining, library, gym, events, game
 
     var id: String { rawValue }
 
@@ -215,24 +223,82 @@ enum AppSection: String, CaseIterable, Identifiable {
         case .dining: "Dining"
         case .library: "Libraries"
         case .gym: "Exercise"
+        case .events: "Events"
         case .game: "Timber"
         }
     }
 
-    var icon: String {
+    /// The SF Symbol for the tab, or nil for Timber, which draws a custom
+    /// axe (SF Symbols has none).
+    var icon: String? {
         switch self {
-        case .dining: "fork.knife"
+        case .dining: "pizza.slice"
         case .library: "books.vertical"
         case .gym: "figure.run"
-        case .game: "gamecontroller.fill"
+        case .events: "laptopcomputer"
+        case .game: nil
         }
+    }
+}
+
+/// A tab's icon: its SF Symbol, or the hand-drawn axe for Timber. Either
+/// way it takes the tab's tint.
+struct TabIcon: View {
+    let section: AppSection
+    let isSelected: Bool
+
+    var body: some View {
+        if let symbol = section.icon {
+            Image(systemName: symbol)
+                .font(.system(size: 21, weight: isSelected ? .semibold : .regular))
+        } else {
+            // A touch larger than the symbols, since the tilted axe leaves
+            // empty corners in its square.
+            AxeShape()
+                .fill()
+                .frame(width: 29, height: 29)
+        }
+    }
+}
+
+/// Maps a point on a 24×24 design grid into the center square of `rect`, so
+/// the custom tab icon can be laid out in the same units as SF Symbols.
+private func gridTransform(for rect: CGRect) -> CGAffineTransform {
+    let side = min(rect.width, rect.height)
+    let scale = side / 24
+    return CGAffineTransform(translationX: rect.midX - side / 2, y: rect.midY - side / 2)
+        .scaledBy(x: scale, y: scale)
+}
+
+/// A woodcutter's axe held diagonally: a straight handle with a curved blade
+/// at the top and a small poll on the back of the head.
+struct AxeShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        // Handle, drawn upright and tilted with the rest below.
+        path.addRoundedRect(in: CGRect(x: 10.8, y: 3, width: 2.6, height: 19.5),
+                            cornerSize: CGSize(width: 1.3, height: 1.3))
+        // Blade: flares out from the handle into a curved cutting edge.
+        path.move(to: CGPoint(x: 13, y: 4.2))
+        path.addLine(to: CGPoint(x: 18, y: 2))
+        path.addQuadCurve(to: CGPoint(x: 18, y: 13), control: CGPoint(x: 22.5, y: 7.5))
+        path.addLine(to: CGPoint(x: 13, y: 10.2))
+        path.closeSubpath()
+        // Poll: the blunt back of the head.
+        path.addRoundedRect(in: CGRect(x: 8.6, y: 4.6, width: 2.6, height: 5),
+                            cornerSize: CGSize(width: 0.8, height: 0.8))
+        // Lean the axe so its head sits up and to the right.
+        let tilt = CGAffineTransform(translationX: 12, y: 12)
+            .rotated(by: .pi / 7)
+            .translatedBy(x: -12, y: -12)
+        return path.applying(tilt).applying(gridTransform(for: rect))
     }
 }
 
 /// A slim status bar running flush along the top of the bottom tab bar. At
 /// rest it "breathes" — a faint blue → violet → pink → orange rule gently
-/// pulsing its opacity. While a tab is loading a brighter segment in the same
-/// gradient sweeps left → right on a loop, reading as busy without a spinner.
+/// pulsing its opacity. When a tab starts loading a brighter segment in the same
+/// gradient sweeps left → right once, reading as busy without a spinner.
 struct TabLoadingBar: View {
     let isLoading: Bool
 
@@ -251,7 +317,7 @@ struct TabLoadingBar: View {
     /// Drives the idle breathing pulse (opacity), running while not loading.
     @State private var breathe = false
 
-    /// Drives the loading sweep (horizontal offset), running while loading.
+    /// Drives the loading sweep (horizontal offset): one pass per load.
     @State private var sweep = false
 
     var body: some View {
@@ -265,13 +331,14 @@ struct TabLoadingBar: View {
                     .fill(Self.gradient)
                     .opacity(isLoading ? 0.28 : (breathe ? 0.65 : 0.2))
 
-                // The travelling gradient segment shown only while loading.
-                if isLoading {
-                    Capsule()
-                        .fill(Self.gradient)
-                        .frame(width: segment)
-                        .offset(x: sweep ? width : -segment)
-                }
+                // The travelling gradient segment. It parks just off the
+                // leading edge and finishes just off the trailing edge, so it's
+                // only seen mid-pass — and a load that ends early doesn't cut
+                // the pass short.
+                Capsule()
+                    .fill(Self.gradient)
+                    .frame(width: segment)
+                    .offset(x: sweep ? width : -segment)
             }
             .clipped()
         }
@@ -281,13 +348,22 @@ struct TabLoadingBar: View {
         .onChange(of: isLoading) { _, _ in restartAnimation() }
     }
 
-    /// Kicks off whichever looping animation matches the current state: the
-    /// left-to-right sweep while loading, or the gentle breathing pulse at rest.
+    /// Starts whichever animation matches the current state: a single
+    /// left-to-right sweep when loading begins, or the gentle breathing pulse
+    /// at rest.
     private func restartAnimation() {
         if isLoading {
-            sweep = false
-            withAnimation(.linear(duration: 0.5).repeatForever(autoreverses: false)) {
-                sweep = true
+            // Rewind to the start without animating, then make one pass.
+            var rewind = Transaction()
+            rewind.disablesAnimations = true
+            withTransaction(rewind) { sweep = false }
+            // Let the rewind render first; set back to back, the two updates
+            // coalesce and the segment never moves on later loads.
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(30))
+                withAnimation(.easeInOut(duration: 0.7)) {
+                    sweep = true
+                }
             }
         } else {
             breathe = false
@@ -302,11 +378,11 @@ struct TabLoadingBar: View {
 /// a full-screen pixel-art scene of the Bay at dusk — a dithered sunset sky,
 /// the Golden Gate on the horizon, water, and the Campanile on the hill —
 /// under a faint CRT scanline and vignette. The "BEAR / ROUTE" wordmark is set
-/// in a matching pixel font; its letters drop in one by one, while a retro segmented bar loads and flips to "LET'S GO". Stars
+/// in a matching pixel font; its letters drop in one by one, while a retro segmented bar loads and flips to "SUMMONING OSKI...". Stars
 /// twinkle, lights flicker on the shore and water, a shooting star passes, and
 /// the Campanile's beacon blinks. With Reduce Motion on, the scenery holds
 /// still, but the loading messages still step through. Calls `onFinished`
-/// once every message has been shown and "LET'S GO" has had its beat.
+/// once every message has been shown and "SUMMONING OSKI..." has had its beat.
 struct SplashView: View {
     var onFinished: () -> Void = {}
 
@@ -329,7 +405,7 @@ struct SplashView: View {
                 wordmark
                     .padding(.top, 72)
                 Spacer()
-                PixelLoadingBar(blinks: !reduceMotion, onFinished: onFinished)
+                PixelLoadingBar(onFinished: onFinished)
                     .padding(.bottom, 28)
                 PixelText(text: "Sather Tower (1913)", color: .white.opacity(0.8), style: .footer)
                     .accessibilityElement(children: .ignore)
@@ -347,6 +423,9 @@ struct SplashView: View {
             pixelWord("BEAR", firstLetterIndex: 0)
             pixelWord("ROUTE", firstLetterIndex: 4)
         }
+        // 95% of the block font's natural size, pinned at the top so the
+        // wordmark keeps its place under the status bar.
+        .scaleEffect(0.95, anchor: .top)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Bear Route")
     }
@@ -379,20 +458,20 @@ struct SplashView: View {
 /// ending in "...". The caption steps through the status lines in order;
 /// during each one the bar fills its share, then deliberately holds there for
 /// a beat before moving on, like a game loading in stages. Once full it flips
-/// to a blinking "LET'S GO".
+/// to a steady "SUMMONING OSKI...".
 private struct PixelLoadingBar: View {
-    /// Whether "LET'S GO" blinks (off under Reduce Motion).
-    let blinks: Bool
-    /// Called once the whole sequence, including the "LET'S GO" beat, is done.
+    /// Called once the whole sequence, including the "SUMMONING OSKI..." beat, is done.
     let onFinished: () -> Void
 
     /// The status lines, in the order shown. Only use characters `PixelFont`
     /// has glyphs for.
     private static let lines = [
-        "SUMMONING OSKI",
         "CHECKING MENUS",
         "WALKING TO MOFFITT",
     ]
+
+    /// Shown once the bar is full, as the splash's last message.
+    private static let finalLine = "SUMMONING OSKI..."
 
     /// A short pause before the first line starts filling.
     private static let leadIn = 0.2
@@ -401,9 +480,9 @@ private struct PixelLoadingBar: View {
     /// The part of each line's time spent filling; the rest is the hold.
     private static let fillFraction = 0.55
 
-    /// When the bar is full and "LET'S GO" appears.
+    /// When the bar is full and the final line appears.
     private static let finishTime = leadIn + lineDuration * Double(lines.count)
-    /// How long "LET'S GO" stays up before the splash is dismissed.
+    /// How long "SUMMONING OSKI..." stays up before the splash is dismissed.
     private static let finalHold = 0.6
 
     @State private var startDate = Date()
@@ -426,8 +505,7 @@ private struct PixelLoadingBar: View {
             let line = Self.lines[index]
 
             VStack(alignment: .leading, spacing: 10) {
-                PixelText(text: ready ? "LET'S GO" : line + "...", color: .white, style: .caption)
-                    .opacity(ready && blinks && Int(t * 6) % 2 == 1 ? 0.35 : 1)
+                PixelText(text: ready ? Self.finalLine : line + "...", color: .white, style: .caption)
 
                 Canvas { ctx, size in
                     let shadow: CGFloat = 3
@@ -889,7 +967,7 @@ private struct PixelGrid {
 
     private let roofHeight = 16
     /// Each of the tower's two visible faces is this many pixels wide.
-    private static let faceWidth = 7
+    private static let faceWidth = 10
 
     init(size: CGSize) {
         cols = max(Int((size.width / Self.pixel).rounded(.up)), 1)
@@ -1116,7 +1194,7 @@ private struct PixelGrid {
     /// The Campanile, seen corner-on so two faces show: the left face catches
     /// the sunset light and the right falls into shade, which gives the tower
     /// depth while keeping it symmetrical. Each face carries matching belfry
-    /// openings, a clock and window slits; protruding ledges cast a row of
+    /// arched openings (three per face), a clock and a window slit; protruding ledges cast a row of
     /// shadow beneath them, the teal pyramid roof is lit to match, and the
     /// tower throws a short shadow across the hill.
     private func drawCampanile(_ ctx: GraphicsContext) {
@@ -1149,22 +1227,43 @@ private struct PixelGrid {
         // Cornice.
         ledge(at: towerTop)
 
-        // Belfry: two tall openings per face, with a sill ledge beneath.
-        onBothFaces(1, towerTop + 3, w: 2, h: 10, lit: PixelPalette.opening, shaded: PixelPalette.openingDark)
-        onBothFaces(4, towerTop + 3, w: 2, h: 10, lit: PixelPalette.opening, shaded: PixelPalette.openingDark)
+        // Belfry: three tall openings per face, each 2px wide with a rounded
+        // top. The cap is a circle spanning the opening's width whose upper
+        // half fills the top row, so the arch reads as oval rather than square
+        // at this resolution.
+        let p = Self.pixel
+        for dx in [1, 4, 7] {
+            let openings: [(x: Int, color: Color)] = [
+                (left + dx, PixelPalette.opening), (right + dx, PixelPalette.openingDark),
+            ]
+            for (x, color) in openings {
+                let cap = CGRect(x: CGFloat(x) * p, y: CGFloat(towerTop + 3) * p, width: 2 * p, height: 2 * p)
+                ctx.fill(Path(ellipseIn: cap), with: .color(color))
+                fill(ctx, x, towerTop + 4, w: 2, h: 9, color: color)
+            }
+        }
         ledge(at: towerTop + 14)
 
         // Clock faces.
-        onBothFaces(1, towerTop + 18, w: 5, h: 5, lit: PixelPalette.gold, shaded: PixelPalette.goldShade)
-        onBothFaces(2, towerTop + 19, w: 3, h: 3, lit: PixelPalette.clockFace, shaded: PixelPalette.clockFaceShade)
-        onBothFaces(3, towerTop + 19, h: 2, lit: PixelPalette.clockHand, shaded: PixelPalette.clockHand)
-        onBothFaces(4, towerTop + 20, lit: PixelPalette.clockHand, shaded: PixelPalette.clockHand)
+        onBothFaces(2, towerTop + 18, w: 6, h: 6, lit: PixelPalette.gold, shaded: PixelPalette.goldShade)
+        onBothFaces(3, towerTop + 19, w: 4, h: 4, lit: PixelPalette.clockFace, shaded: PixelPalette.clockFaceShade)
+        onBothFaces(4, towerTop + 19, h: 3, lit: PixelPalette.clockHand, shaded: PixelPalette.clockHand)
+        onBothFaces(5, towerTop + 21, lit: PixelPalette.clockHand, shaded: PixelPalette.clockHand)
 
-        // Long window slits down each face.
-        let slitTop = towerTop + 27
-        let slitHeight = max(towerBase - 6 - slitTop, 0)
-        onBothFaces(2, slitTop, h: slitHeight, lit: PixelPalette.slit, shaded: PixelPalette.slitDark)
-        onBothFaces(4, slitTop, h: slitHeight, lit: PixelPalette.slit, shaded: PixelPalette.slitDark)
+        // A thin dashed window slit down the middle of each face, centered
+        // under the clock: one scene pixel wide, straddling the face's
+        // center line, in dashes of `dash` pixels with `gap`-pixel breaks.
+        let slitTop = towerTop + 28
+        let slitBottom = towerBase - 6
+        let dash = 3, gap = 2
+        for y in stride(from: slitTop, to: slitBottom, by: dash + gap) {
+            let length = CGFloat(min(dash, slitBottom - y))
+            for (faceLeft, color) in [(left, PixelPalette.slit), (right, PixelPalette.slitDark)] {
+                let rect = CGRect(x: (CGFloat(faceLeft) + 4.5) * p, y: CGFloat(y) * p,
+                                  width: p, height: length * p)
+                ctx.fill(Path(rect), with: .color(color))
+            }
+        }
 
         // Plinth.
         let plinth = towerBase - 4
