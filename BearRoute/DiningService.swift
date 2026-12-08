@@ -491,7 +491,7 @@ struct DiningHall: Identifiable, Hashable {
               imageURL: image("2024/01/dining-commons-slide-cafe3-1.jpg")),
         .init(id: "crossroads", name: "Crossroads", isResidential: true,
               imageURL: nil, assetName: "CrossroadsBanner"),
-        .init(id: "clarkkerr", name: "Clark Kerr Campus", isResidential: true,
+        .init(id: "clarkkerr", name: "Clark Kerr", isResidential: true,
               imageURL: image("2024/01/dining-commons-slide-ck-1.jpg")),
         .init(id: "foothill", name: "Foothill", isResidential: true,
               imageURL: nil, assetName: "FoothillBanner"),
@@ -586,7 +586,7 @@ struct DiningHall: Identifiable, Hashable {
         ])
     }
 
-    /// Loose comparison so "Clark_Kerr_Campus" from the page matches "Clark Kerr Campus".
+    /// Loose comparison so "Clark_Kerr_Campus" from the page matches "Clark Kerr".
     func matches(_ parsedName: String) -> Bool {
         let a = DiningHall.normalize(name)
         let b = DiningHall.normalize(parsedName)
