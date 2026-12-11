@@ -160,29 +160,10 @@ final class DiningViewModel: ObservableObject {
 
     // MARK: Notable items
 
-    /// Standout dishes worth surfacing at the top of the tab. Each entry is
-    /// matched loosely: a multi-word keyword only needs every word to appear
-    /// somewhere in the dish name, so "pesto pasta" catches "Penne Pasta with
-    /// Pesto" and "tri tip" catches both "Tri-Tip" and "TriTip".
-    static let notableKeywords: [String] = [
-        "baked pork bacon", "tri tip", "salmon", "lobster", "pesto", "alfredo", "fettucini", "marinara"
-    ]
-
-    /// Words that disqualify a dish even if it matches a notable keyword, so a
-    /// "salmon sandwich" or "pesto sauce" doesn't get surfaced as a standout.
-    static let notableExclusions: [String] = ["sandwich", "sauce", "bisque", "meatball"]
-
-    /// Dishes that are always notable, even if they contain an excluded word
-    /// (e.g. "Chicken Alfredo Sauce" carries "sauce" but is a real entrée).
-    static let notableAllowlist: [String] = ["chicken alfredo sauce", "pesto alfredo sauce", "alfredo sauce"]
-
+    /// Whether a dish is a standout. The rules live in `NotableDish` so the
+    /// home-screen widget surfaces the same dishes.
     static func isNotable(_ name: String) -> Bool {
-        let lowered = name.lowercased()
-        if notableAllowlist.contains(where: { lowered.contains($0) }) { return true }
-        guard !notableExclusions.contains(where: { lowered.contains($0) }) else { return false }
-        return notableKeywords.contains { keyword in
-            keyword.split(separator: " ").allSatisfy { lowered.contains($0) }
-        }
+        NotableDish.matches(name)
     }
 
     /// The notable dishes one hall is serving on the selected day, sorted by
