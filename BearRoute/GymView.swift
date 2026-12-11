@@ -16,6 +16,7 @@
 
 import SwiftUI
 import WebKit
+import WidgetKit
 
 enum RSF {
     /// The live RSF weight room meter, taken verbatim from RecWell's page.
@@ -152,29 +153,6 @@ struct OccupancyScraper: UIViewRepresentable {
 }
 
 // MARK: - Crowd bar
-
-/// How full a facility is, in words, for the badge over its photo.
-enum CrowdLevel {
-    case quiet, moderate, busy, packed
-
-    init(percent: Int) {
-        switch percent {
-        case ..<30: self = .quiet
-        case ..<55: self = .moderate
-        case ..<80: self = .busy
-        default: self = .packed
-        }
-    }
-
-    var label: String {
-        switch self {
-        case .quiet: "Not busy"
-        case .moderate: "Moderate"
-        case .busy: "Busy"
-        case .packed: "Packed"
-        }
-    }
-}
 
 /// A native occupancy meter: a capsule bar with diagonal stripes that fills
 /// from 0% up to the live reading, its color sliding green → yellow → orange
@@ -528,6 +506,13 @@ struct CrowdMeterCard: View {
         .padding(12)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
         .animation(.easeInOut(duration: 0.3), value: occupancy)
+        // Hand each fresh reading to the Gym widget, which can't run the
+        // meter's web page itself.
+        .onChange(of: occupancy) { _, reading in
+            guard let reading else { return }
+            GymReadingStore.save(reading, for: badge)
+            WidgetCenter.shared.reloadTimelines(ofKind: GymReadingStore.widgetKind)
+        }
         .background {
             // Offscreen data source: loads Density's widget and scrapes the
             // percentage. Kept in the hierarchy (opacity 0) so its JS runs.
