@@ -288,7 +288,7 @@ struct GameView: View {
             }
             if sharing {
                 // End-of-run banners also lead back to the rest of the app.
-                PixelButton(title: "BACK TO DINING") {
+                PixelButton(title: "RETURN HOME") {
                     TimberSounds.shared.stop()
                     onReturnToDining()
                 }
@@ -606,7 +606,7 @@ private struct EnergyBar: View {
 }
 
 /// A dark panel with a white pixel frame and a hard drop shadow.
-private struct PixelPanel: View {
+struct PixelPanel: View {
     var body: some View {
         ZStack {
             Rectangle().fill(PixelPalette.titleShadow).offset(x: 4, y: 4)
@@ -618,7 +618,7 @@ private struct PixelPanel: View {
 
 /// A button style with no pressed highlight, so tapping fast doesn't make
 /// the pixel buttons blink.
-private struct SteadyButtonStyle: ButtonStyle {
+struct SteadyButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
     }
@@ -626,7 +626,7 @@ private struct SteadyButtonStyle: ButtonStyle {
 
 /// A chunky pixel button in the panel style, optionally led (or trailed) by
 /// a big arrow.
-private struct PixelButton: View {
+struct PixelButton: View {
     let title: String
     var arrow: GameView.Side? = nil
     let action: () -> Void
