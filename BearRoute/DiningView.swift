@@ -380,6 +380,7 @@ struct DiningView: View {
     @Environment(\.refreshToken) private var refreshToken
     @State private var showingMenu = false
     @State private var searchText = ""
+    @State private var showingPostcard = false
 
     /// The favorited halls' ids, comma-separated, in the order they were
     /// favorited. Persisted so the big cards survive relaunches.
@@ -462,6 +463,9 @@ struct DiningView: View {
             .navigationDestination(isPresented: $showingMenu) {
                 MenuResultView(model: model)
             }
+            .fullScreenCover(isPresented: $showingPostcard) {
+                PostcardView()
+            }
             .refreshable { await model.load() }
             .onChange(of: model.selectedDate) { _, _ in
                 Task { await model.load() }
@@ -539,8 +543,39 @@ struct DiningView: View {
             .listRowInsets(EdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 8))
             .listRowBackground(Color.clear)
         } header: {
-            sectionTitle("Dining Halls")
+            HStack(alignment: .center) {
+                sectionTitle("Dining Halls")
+                Spacer()
+                postcardButton
+            }
         }
+    }
+
+    /// Opens the shareable postcard with the App Store QR code.
+    private var postcardButton: some View {
+        Button {
+            // The postcard animates itself in, so skip the cover's slide-up.
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { showingPostcard = true }
+        } label: {
+            // Icon snug against the text, rather than Label's wider gap.
+            let label = HStack(spacing: 3) {
+                Image(systemName: "square.and.arrow.up")
+                Text("Share")
+            }
+            .font(.subheadline.weight(.semibold))
+            // The text itself is filled with the app's accent glow, slowly
+            // drifting, like the tab bar's loading line.
+            label
+                .hidden()
+                .overlay { HazeGradient().mask { label } }
+                .padding(.vertical, 6)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .textCase(nil)
+        .accessibilityHint("Shows a QR code card and opens Messages to text a friend the app")
     }
 
     // MARK: Hall browser

@@ -237,6 +237,7 @@ enum PixelFont {
         // Lowercase, for the splash footer.
         "a": ["00000", "00000", "01110", "00001", "01111", "10001", "01111"],
         "e": ["00000", "00000", "01110", "10001", "11111", "10000", "01110"],
+        "c": ["00000", "00000", "01110", "10000", "10000", "10001", "01110"],
         "h": ["10000", "10000", "10110", "11001", "10001", "10001", "10001"],
         "i": ["010", "000", "110", "010", "010", "010", "111"],
         "k": ["10000", "10000", "10010", "10100", "11000", "10100", "10010"],
@@ -260,6 +261,9 @@ enum PixelFont {
 /// a separate layer that redraws every frame.
 struct PixelBayScene: View {
     let animated: Bool
+    /// The Campanile's shaft height as a fraction of the scene's height.
+    /// Short scenes (the share ticket) raise it so the tower still stands tall.
+    var towerHeight: Double = PixelGrid.defaultTowerHeight
 
     /// When the scene appeared, so timed effects (the shooting star) land
     /// inside the splash window.
@@ -267,7 +271,7 @@ struct PixelBayScene: View {
 
     var body: some View {
         GeometryReader { geo in
-            let grid = PixelGrid(size: geo.size)
+            let grid = PixelGrid(size: geo.size, towerHeight: towerHeight)
             ZStack {
                 Canvas { ctx, _ in grid.drawScenery(in: ctx) }
                 TimelineView(.animation(paused: !animated)) { context in
@@ -357,7 +361,10 @@ struct PixelGrid {
     /// Each of the tower's two visible faces is this many pixels wide.
     private static let faceWidth = 10
 
-    init(size: CGSize) {
+    /// The shaft's usual height, as a fraction of the scene's height.
+    static let defaultTowerHeight = 0.27
+
+    init(size: CGSize, towerHeight: Double = defaultTowerHeight) {
         cols = max(Int((size.width / Self.pixel).rounded(.up)), 1)
         rows = max(Int((size.height / Self.pixel).rounded(.up)), 1)
         horizon = Int(Double(rows) * 0.70)
@@ -369,7 +376,7 @@ struct PixelGrid {
         towerBase = footprint.map { [cols, waterEnd, towerX] in
             Self.hillTop(at: $0, cols: cols, waterEnd: waterEnd, towerX: towerX)
         }.max().map { $0 + 1 } ?? waterEnd
-        towerTop = towerBase - Int(Double(rows) * 0.27)
+        towerTop = towerBase - Int(Double(rows) * towerHeight)
     }
 
     /// The beacon at the very tip of the Campanile's spire (two pixels wide,
