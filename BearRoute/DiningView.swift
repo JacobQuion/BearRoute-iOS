@@ -575,7 +575,7 @@ struct DiningView: View {
         }
         .buttonStyle(.plain)
         .textCase(nil)
-        .accessibilityHint("Shows a QR code card and opens Messages to text a friend the app")
+        .accessibilityHint("Shows a QR code card you can share with a friend")
     }
 
     // MARK: Hall browser

@@ -361,7 +361,7 @@ struct TabLoadingBar: View {
             // coalesce and the segment never moves on later loads.
             Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(30))
-                withAnimation(.easeInOut(duration: 0.7)) {
+                withAnimation(.easeInOut(duration: 0.525)) {
                     sweep = true
                 }
             }

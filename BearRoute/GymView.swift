@@ -199,7 +199,7 @@ struct CrowdMeter: View {
             // left instead of growing the whole way up from 0.
             try? await Task.sleep(for: .milliseconds(30))
             guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 1.2)) {
+            withAnimation(.easeOut(duration: 0.7)) {
                 sweep = Double(percent)
             }
         }

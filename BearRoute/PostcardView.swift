@@ -105,8 +105,7 @@ struct PostcardView: View {
     /// Drives the entrance and exit animations.
     @State private var shown = false
 
-    /// The Messages composer, opened automatically over the card. Cancel it
-    /// to just show the card in person.
+    /// The Messages composer, opened over the card when Share is tapped.
     @State private var showingMessages = false
     @State private var cardImage: Data?
 
@@ -158,14 +157,6 @@ struct PostcardView: View {
             withAnimation(.spring(response: 0.45, dampingFraction: 0.75)) {
                 shown = true
             }
-        }
-        .task {
-            // Devices that can't text (or the Simulator) just show the card.
-            guard MFMessageComposeViewController.canSendText() else { return }
-            cardImage = Self.cardImageData()
-            // Let the card land before Messages slides up over it.
-            try? await Task.sleep(for: .milliseconds(450))
-            showingMessages = true
         }
         .sheet(isPresented: $showingMessages) {
             MessageComposer(body: Self.messageBody, imageData: cardImage) {
